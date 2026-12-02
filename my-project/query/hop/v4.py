@@ -69,11 +69,16 @@ from query.loaders import (
 )
 
 _CORPUS = load_corpus()
+FILERS: dict[str, str] = _CORPUS["filers"]
+_FILER_TICKERS = ", ".join(FILERS)
+_FILER_COUNT = len(FILERS)
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 MAX_STEPS = 14
 EDGE_MENU_CAP = 25
-TRAIL_WINDOW = 8  # trail entries a step prompt shows
+TRAIL_WINDOW = (
+    14  # retain all steps in a run so early evidence isn't evicted before ANSWER
+)
 METHOD = "hop_v4"
 
 # ---------------------------------------------------------------------------
@@ -166,10 +171,11 @@ def resolve_predicate(term: str) -> str | None:
 # Prompts
 # ---------------------------------------------------------------------------
 
-SYSTEM = """You are navigating a knowledge graph built from SEC 10-K filings of 6 companies (AAPL, AVGO, CRUS, QCOM, QRVO, SWKS) to answer a question.
+SYSTEM = f"""You are navigating a knowledge graph built from SEC 10-K filings of {_FILER_COUNT} companies ({_FILER_TICKERS}) to answer a question.
 
-You act in small steps. Each step, reply in EXACTLY this format (two lines):
+You act in small steps. Each step, reply in EXACTLY this format (three lines):
 THOUGHT: <one short sentence: what you learned / what you need next>
+COVERAGE: <for each slot number, =yes if the TRAIL now establishes it, else =no — e.g. 1=yes 2=no>
 ACTION: <one of>
   SEARCH <term>              find entities whose name contains <term>
   VISIT <ENTITY NAME>        move to that entity and see its top connections
@@ -179,7 +185,7 @@ ACTION: <one of>
   ANSWER <final answer>      answer the question, citing what the trail showed
 
 Rules:
-- One action per step. Entity names must be copied EXACTLY as shown.
+- One action per step. Entity names must be copied EXACTLY as shown (filer tickers like QCOM or CRUS are also accepted).
 - Big company nodes have hundreds of edges. VISIT shows an EDGE TYPES line listing this node's relation types (e.g. CUSTOMER_OF(12) COMPETITOR_OF(8)). To see all edges of one type, use EDGES <name> | <TYPE>, e.g. EDGES QUALCOMM | CUSTOMER_OF — this finds them by RELATION TYPE, so it catches edges whose wording never says "customer" (like "accounted for 10% of revenue"). Available types: CUSTOMER_OF, SUPPLIER_OF, COMPETITOR_OF, PARTNER_OF, DEPENDS_ON, PRODUCES, IMPACTS, SUBJECT_TO, PARTY_TO, OPERATES_IN, REVENUE_SPLIT, RELATED_TO.
 - Revenue percentages by geography/segment/product/channel live on REVENUE_SPLIT edges; a NAMED customer's share lives on CUSTOMER_OF edges.
 - When an edge is relevant but lacks the exact figure you need, use READ A | B — the source text has the number even when the edge summary lost it.
@@ -188,17 +194,17 @@ Rules:
 - When the trail contains enough evidence, ANSWER with a direct conclusion. Include specific figures VERBATIM from the source text or edges."""
 
 EXTRA_ACTIONS = """EXTRA ACTIONS (deterministic set queries — reach for these on "which entity plays multiple roles", "shared by more than one company", or intersection questions instead of visiting nodes one by one):
-  ROLES <TYPE>                 list EVERY entity that plays this role across the whole corpus, with the filers that disclose it (e.g. ROLES CUSTOMER_OF -> APPLE: CRUS,QCOM,QRVO,SWKS | SAMSUNG: QCOM,SWKS ...). Use this to gather the candidate SET for one role.
+  ROLES <TYPE>                 list EVERY entity that plays this role across the whole corpus, with the filers that disclose it (e.g. ROLES CUSTOMER_OF -> APPLE: CRUS,QCOM,QRVO,SWKS | SAMSUNG: QCOM,SWKS ...). Corpus filers are tagged [FILER]. Use this to gather the candidate SET for one role.
   ROLES <T1> & <T2> & <T3>     entities that play ALL those roles at once — the INTERSECTION. For "one company that is a customer AND a supplier AND a competitor", run ROLES CUSTOMER_OF & SUPPLIER_OF & COMPETITOR_OF and the answer is the entity in the intersection.
   SHARED <TYPE> [<TYPE2> ...] [N]   entities that play any of the given role types for AT LEAST N different filers (default N=2), scopes unioned — the direct answer to "which providers/customers serve more than one company". Supply-side providers are split across SUPPLIER_OF and DEPENDS_ON in this graph, so for foundry/assembly/test questions run `SHARED SUPPLIER_OF DEPENDS_ON`.
-  SPLITS <filer|*>             ALL of one filer's quantified revenue-breakdown disclosures (REVENUE_SPLIT: geography, segment, product line, channel) verbatim in one shot; `SPLITS *` sweeps every filer. An EMPTY table is PROOF that filer quantifies no such breakdown — cite it as the absence, do not keep searching.
+  SPLITS <filer|*> [| <term>]  ALL of one filer's quantified revenue-breakdown disclosures (REVENUE_SPLIT: geography, segment, product line, channel) verbatim in one shot; `SPLITS *` sweeps every filer, and `SPLITS * | <term>` filters across ALL rows before truncation (e.g. `SPLITS * | China`). An EMPTY table is PROOF that filer quantifies no matching breakdown — cite it as the absence, do not keep searching.
 Available TYPEs: CUSTOMER_OF, SUPPLIER_OF, COMPETITOR_OF, PARTNER_OF, DEPENDS_ON, SUBJECT_TO, PARTY_TO, PRODUCES, IMPACTS, OPERATES_IN, REVENUE_SPLIT."""
 
 # Asked once, when the model ends the run with ACTION: ANSWER but writes no
-# answer after it (see is_placeholder_answer).
-FINALIZE_PROMPT = """You explored a knowledge graph built from SEC 10-K filings of 6 companies (AAPL, AVGO, CRUS, QCOM, QRVO, SWKS) to answer a question. The exploration is finished. Write the final answer now.
-
-QUESTION: {question}
+# answer after it (see is_placeholder_answer), or when MAX_STEPS runs out.
+FINALIZE_PROMPT = (
+    f"You explored a knowledge graph built from SEC 10-K filings of {_FILER_COUNT} companies ({_FILER_TICKERS}) to answer a question. The exploration is finished. Write the final answer now.\n\n"
+    """QUESTION: {question}
 
 {rubric_block}
 
@@ -208,6 +214,7 @@ TRAIL (everything your actions returned, most recent last):
 YOUR LAST THOUGHT: {thought}
 
 Write the answer itself: a direct conclusion that addresses every rubric slot, naming the companies and quoting figures VERBATIM from the trail. Use only what the trail shows. Do not describe what you are going to do, do not repeat these instructions, and do not write THOUGHT, COVERAGE or ACTION lines."""
+)
 
 # The ANSWER line of the action menu in SYSTEM, as a model echoes it back.
 _ANSWER_MENU_TEXT = "answer the question citing what the trail showed"
@@ -226,7 +233,13 @@ def is_placeholder_answer(text: str) -> bool:
     if not words:
         return True
     flat = " ".join(words)
-    if flat in ("final answer", "the final answer", "your final answer"):
+    if flat in (
+        "final answer",
+        "the final answer",
+        "your final answer",
+        "the question",
+        "question",
+    ):
         return True
     menu = _ANSWER_MENU_TEXT
     return flat in (menu, menu.removeprefix("answer ")) or (
@@ -261,24 +274,25 @@ def clean_final_answer(text: str) -> str:
     ).strip()
 
 
-RUBRIC_PROMPT = """A question will be answered from SEC 10-K filings of 6 companies (tickers: AAPL, AVGO, CRUS, QCOM, QRVO, SWKS).
-
-QUESTION: {question}
+RUBRIC_PROMPT = (
+    f"A question will be answered from SEC 10-K filings of {_FILER_COUNT} companies (tickers: {_FILER_TICKERS}).\n\n"
+    """QUESTION: {question}
 
 Return ONLY a JSON object (no markdown, no code fences) with three keys:
   "slots": a list of the distinct things a COMPLETE answer must establish. Each a short phrase. For a multi-part question, one slot per part.
-  "candidates": 4-10 SPECIFIC named entities (companies / organizations, not the 6 filers' own tickers unless clearly relevant) that are plausibly part of the answer. Guess boldly — these are only retrieval seeds, not commitments. Include the likely answer entity if you can infer it.
+  "candidates": 4-10 SPECIFIC named entities (companies / organizations, not the filers' own tickers unless clearly relevant) that are plausibly part of the answer. Guess boldly — these are only retrieval seeds, not commitments. Include the likely answer entity if you can infer it.
   "opening_query": a single deterministic set-query to run FIRST, or "" if none fits. Use it ONLY when the question shape is one of:
     - one entity that plays SEVERAL roles at once ("a company that is a customer AND a supplier AND a competitor") -> "ROLES <T1> & <T2> & <T3>" (the answer is the intersection)
     - which entities are SHARED across more than one filer ("which providers serve more than one company") -> "SHARED <TYPE> [<TYPE2>]" (for foundry/assembly/test providers use "SHARED SUPPLIER_OF DEPENDS_ON")
-    - which filers name a specific counterparty in a role ("which companies name X as a customer") -> "ROLES <TYPE>"
-    - which filers QUANTIFY a revenue breakdown or exposure with figures (by geography, region, segment, product, channel — e.g. "which filers quantify China revenue") -> "SPLITS *" (dumps every filer's quantified revenue-split disclosures; empty = that filer has none)
+    - which filers name a specific counterparty in a role, or single-customer concentration ("which companies name X as a customer", "which filers disclose a single end customer accounting for a large share of revenue") -> "ROLES <TYPE>" (e.g. "ROLES CUSTOMER_OF")
+    - which filers QUANTIFY a revenue breakdown or exposure by geography, region, segment, product, or channel (e.g. "which filers quantify China revenue") -> "SPLITS * | <topic>" if a specific region/segment/topic is named (e.g. "SPLITS * | China"), otherwise "SPLITS *" (dumps every filer's quantified revenue-split disclosures; empty = that filer has none)
    Role TYPEs: CUSTOMER_OF, SUPPLIER_OF, COMPETITOR_OF, PARTNER_OF, DEPENDS_ON, SUBJECT_TO, PARTY_TO. For any other shape (single-entity lookup, event, temporal, chain) set "opening_query": "".
 
 Example for "one company that is a customer, a foundry supplier, and a competitor":
 {{"slots": ["the company", "the customer role + filers", "the supplier role + filer", "the competitor role + filers"], "candidates": ["Samsung Electronics", "TSMC", "Intel"], "opening_query": "ROLES CUSTOMER_OF & SUPPLIER_OF & COMPETITOR_OF"}}
 
 JSON only."""
+)
 
 # Generic hub nouns excluded from ROLES/SHARED tables so NAMED counterparties
 # surface instead of aggregation nodes (hop_v2 base set + pred-graph hubs).
@@ -307,25 +321,39 @@ GENERIC_ROLE_NOUNS = {
     '"THE COMPANY"',
     "WAFER FOUNDRIES",
     "ASSEMBLY AND TEST CONTRACTORS",
+    "ASSEMBLY AND TEST PROVIDERS",
+    "ASSEMBLY AND TEST SUBCONTRACTORS",
+    "SEMICONDUCTOR ASSEMBLY AND TEST PROVIDERS",
     "LICENSEES",
+    "PARTNERS",
     "BUSINESS PARTNERS",
     "CHANNEL PARTNERS",
+    "MANUFACTURING PARTNERS",
     "THIRD-PARTY FOUNDRIES",
     "EXTERNAL FOUNDRIES",
     "EXTERNAL SUPPLIERS",
     "COMPONENT SUPPLIERS",
     "SERVICE PROVIDERS",
+    "THIRD-PARTY SERVICE PROVIDERS",
+    "THIRD-PARTY SOFTWARE DEVELOPERS",
+    "LOGISTICS PROVIDERS",
     "CLOUD PROVIDERS",
     "CONTRACTORS",
+    "SUBCONTRACTORS",
+    "MANUFACTURERS",
+    "SYSTEM INTEGRATORS",
     "LENDERS",
     "GOVERNMENTS",
     "MANAGEMENT",
+    "SENIOR MANAGEMENT",
+    "EXECUTIVE OFFICERS",
     "INVESTORS",
     "BOARD OF DIRECTORS",
     "STOCKHOLDERS",
     "GOVERNMENT AGENCIES",
     "GOVERNMENTAL AUTHORITIES",
     "GOVERNMENTAL ENTITIES",
+    "TECHNOLOGY INDUSTRY",
     "UNNAMED COMPETITORS",
 }
 
@@ -376,20 +404,38 @@ def _dominant(node: str, other: str, cmap: dict) -> str:
     return max(c, key=lambda p: len(c[p])) if c else ""
 
 
+# Quantified financial figures (dollar amounts / percentages / scale units) —
+# deliberately excludes bare four-digit years like "2025" so qualitative YoY
+# prose does not outrank actual disclosures such as "$64,377 million" or "17%".
+_QUANT = re.compile(
+    r"\$\s*\d|"
+    r"\d+(?:\.\d+)?\s*(?:%|percent|million|billion|thousand)\b|"
+    r"\b(?:ten|10)\s*(?:%|percent)\b",
+    re.I,
+)
 _STRONG = re.compile(
-    r"\d|percent|largest|accounted for|constitut|majority|sole|primary|"
+    r"\$\s*\d|"
+    r"\d+(?:\.\d+)?\s*(?:%|percent|million|billion|thousand)\b|"
+    r"largest|accounted for|constitut|majority|sole|primary|"
     r"more than ten|greater than 10",
     re.I,
 )
 
 
 def _claim_score(claims: list[tuple[str, str]]) -> int:
-    return sum(1 for s, _ in claims if _STRONG.search(s))
+    return sum(
+        (2 if _QUANT.search(s) else 1) if _STRONG.search(s) else 0 for s, _ in claims
+    )
 
 
 def _rep_claim(claims: list[tuple[str, str]]) -> str:
-    best = next((s for s, _ in claims if _STRONG.search(s)), claims[0][0])
-    scope = claims[0][1]
+    best, scope = next(
+        ((s, sc) for s, sc in claims if _QUANT.search(s)),
+        next(
+            ((s, sc) for s, sc in claims if _STRONG.search(s)),
+            claims[0],
+        ),
+    )
     return f"[{scope}] {best[:200]}"
 
 
@@ -477,6 +523,13 @@ def observe_search(term: str, adj: dict, desc: dict) -> str:
 
 def resolve(name: str, desc: dict) -> str | None:
     name = name.strip().strip('"').strip()
+    if not name:
+        return None
+    mapped = FILERS.get(name.upper())
+    if mapped and mapped.upper() != name.upper():
+        resolved_filer = resolve(mapped, desc)
+        if resolved_filer:
+            return resolved_filer
     if name in desc:
         return name
     folded = canonical_title(name)  # another spelling of a node that exists
@@ -540,22 +593,71 @@ def seed_entities(
     k_per_cand: int = 3,
     cap: int = 12,
 ):
-    queries = [*candidates, question]
-    scored: dict[str, int] = {}
-    for q in queries:
+    # Direct name/ticker matches first so rubric-guessed companies always land
+    # on their actual graph nodes instead of noisy description-embedding hits.
+    direct: dict[str, int] = {}
+    vec_queries: list[str] = []
+    for c in candidates:
+        node = resolve(c, desc)
+        if node and node.upper() not in GENERIC_ROLE_NOUNS:
+            direct[node] = len(adj.get(node, []))
+        else:
+            vec_queries.append(c)
+    vec_queries.append(question)
+
+    # Track best similarity score per vector hit so similarity isn't thrown away
+    # in favor of raw graph degree.
+    vec_hits: dict[str, tuple[float, int]] = {}
+    for q in vec_queries:
         try:
             hits = store.similarity_search_by_text(
                 q, text_embedder=embed_fn, k=k_per_cand
             )
         except Exception:
             continue
-        for h in hits:
+        for rank_idx, h in enumerate(hits):
             title = id2title.get(str(h.document.id))
             node = resolve(title, desc) if title else None
-            if node:
-                scored[node] = len(adj.get(node, []))
-    ranked = sorted(scored.items(), key=lambda kv: -kv[1])
-    return ranked[:cap]
+            if not node or node in direct:
+                continue
+            if node.upper() in GENERIC_ROLE_NOUNS or node.upper() in _ALL_PREDICATES:
+                continue
+            raw_score = getattr(h, "score", None)
+            score = float(raw_score) if raw_score is not None else 1.0 / (rank_idx + 1)
+            deg = len(adj.get(node, []))
+            prev = vec_hits.get(node)
+            if prev is None or score > prev[0]:
+                vec_hits[node] = (score, deg)
+
+    ranked_direct = sorted(direct.items(), key=lambda kv: (-kv[1], kv[0]))
+    ranked_vec = [
+        (node, deg)
+        for node, (_score, deg) in sorted(
+            vec_hits.items(), key=lambda kv: (-kv[1][0], -kv[1][1], kv[0])
+        )
+    ]
+    return (ranked_direct + ranked_vec)[:cap]
+
+
+def _filer_company_to_ticker() -> dict[str, str]:
+    """Map each corpus filer's canonical (and raw) company name to its ticker."""
+    out: dict[str, str] = {}
+    for ticker, company in FILERS.items():
+        out[company.upper()] = ticker.upper()
+        out[canonical_title(company).upper()] = ticker.upper()
+    return out
+
+
+def _is_self_scope(ent: str, scope: str, filer_map: dict[str, str]) -> bool:
+    ticker = filer_map.get(ent.upper())
+    if not ticker:
+        return False
+    su = scope.strip().upper()
+    return su == ticker or su.startswith(f"{ticker} ")
+
+
+def _format_role_entity(ent: str, filer_map: dict[str, str]) -> str:
+    return f"{ent} [FILER]" if ent.upper() in filer_map else ent
 
 
 def build_roles_index(edge_predicates: dict, entities_df) -> dict:
@@ -564,15 +666,29 @@ def build_roles_index(edge_predicates: dict, entities_df) -> dict:
         for r in entities_df.itertuples()
         if str(r.type).upper() in {"ORGANIZATION", "PERSON"}
     }
+    filer_map = _filer_company_to_ticker()
     roles: dict[str, dict[str, set]] = {}
     for pair, preds in edge_predicates.items():
         a, b = tuple(pair)
         for pred, claims in preds.items():
             scopes = {sc for _, sc in claims}
             for ent in (a, b):
-                if ent.upper() in GENERIC_ROLE_NOUNS or ent not in allowed:
+                eu = ent.upper()
+                if (
+                    eu in GENERIC_ROLE_NOUNS
+                    or eu in _ALL_PREDICATES
+                    or ent not in allowed
+                ):
                     continue
-                roles.setdefault(pred, {}).setdefault(ent, set()).update(scopes)
+                # Because pairs are undirected, skip a filer's own filing scope
+                # on its own node so e.g. AVGO's 10-K doesn't count as Broadcom
+                # naming itself as a competitor or customer.
+                ent_scopes = {
+                    sc for sc in scopes if not _is_self_scope(ent, sc, filer_map)
+                }
+                if not ent_scopes:
+                    continue
+                roles.setdefault(pred, {}).setdefault(ent, set()).update(ent_scopes)
     return roles
 
 
@@ -580,7 +696,9 @@ def observe_roles(arg: str, roles_index: dict) -> str:
     preds = [
         p
         for p in (
-            resolve_predicate(x.strip()) or x.strip().upper() for x in arg.split("&")
+            resolve_predicate(x.strip()) or x.strip().upper()
+            for x in re.split(r"[&|,]", arg)
+            if x.strip()
         )
         if p
     ]
@@ -589,6 +707,7 @@ def observe_roles(arg: str, roles_index: dict) -> str:
             "ROLES: name a predicate, e.g. ROLES CUSTOMER_OF. Intersect with & : "
             "ROLES CUSTOMER_OF & SUPPLIER_OF & COMPETITOR_OF."
         )
+    filer_map = _filer_company_to_ticker()
     maps = [(p, roles_index.get(p, {})) for p in preds]
     if len(maps) == 1:
         p, m = maps[0]
@@ -596,7 +715,10 @@ def observe_roles(arg: str, roles_index: dict) -> str:
         if not rows:
             return f"ROLES {p}: no entities carry this role type."
         lines = [f"ROLES {p}: {len(rows)} entities (entity — filers that disclose it):"]
-        lines += [f"  {e}: {', '.join(sorted(sc))}" for e, sc in rows[:25]]
+        lines += [
+            f"  {_format_role_entity(e, filer_map)}: {', '.join(sorted(sc))}"
+            for e, sc in rows[:25]
+        ]
         if len(rows) > 25:
             lines.append(f"  (+{len(rows) - 25} more)")
         return "\n".join(lines)
@@ -610,7 +732,7 @@ def observe_roles(arg: str, roles_index: dict) -> str:
     lines = [header]
     for e in ordered[:15]:
         parts = " | ".join(f"{p}={','.join(sorted(m.get(e, [])))}" for p, m in maps)
-        lines.append(f"  {e}: {parts}")
+        lines.append(f"  {_format_role_entity(e, filer_map)}: {parts}")
     return "\n".join(lines)
 
 
@@ -627,6 +749,7 @@ def observe_shared(arg: str, roles_index: dict, default_min: int = 2) -> str:
             "DEPENDS_ON. Types: CUSTOMER_OF, SUPPLIER_OF, COMPETITOR_OF, "
             "PARTNER_OF, DEPENDS_ON, SUBJECT_TO, PARTY_TO."
         )
+    filer_map = _filer_company_to_ticker()
     merged: dict[str, set] = {}
     for p in preds:
         for ent, sc in roles_index.get(p, {}).items():
@@ -643,7 +766,9 @@ def observe_shared(arg: str, roles_index: dict, default_min: int = 2) -> str:
         )
     lines = [f"SHARED {label}: {len(shared)} entit(y/ies) named by >={min_f} filers:"]
     for e, sc in shared[:25]:
-        lines.append(f"  {e} ({len(sc)}): {', '.join(sorted(sc))}")
+        lines.append(
+            f"  {_format_role_entity(e, filer_map)} ({len(sc)}): {', '.join(sorted(sc))}"
+        )
     if len(shared) > 25:
         lines.append(f"  (+{len(shared) - 25} more)")
     return "\n".join(lines)
@@ -651,31 +776,41 @@ def observe_shared(arg: str, roles_index: dict, default_min: int = 2) -> str:
 
 # ---- BUILD 7: SPLITS — per-filer disclosure tables ----
 
-FILERS: dict[str, str] = _CORPUS["filers"]
-
 
 def _splits_for(ticker: str, cmap: dict) -> list[tuple[str, str, int]]:
     """One row per counterpart: (counterpart, best statement, n_claims) of a
     filer's REVENUE_SPLIT claims. Grouping by counterpart is what keeps big
     filers readable — AVGO has 117 raw statements but only ~20 counterparts."""
-    company = FILERS[ticker]
+    company = canonical_title(FILERS[ticker])
+    raw_company = FILERS[ticker]
     by_label: dict[str, list[str]] = {}
     for pair, preds in cmap.items():
         claims = preds.get("REVENUE_SPLIT")
         if not claims:
             continue
         a, b = tuple(pair)
-        other = b if a == company else (a if b == company else None)
-        label = other if other is not None else f"{a} / {b}"
+        if a in (company, raw_company):
+            label = b
+        elif b in (company, raw_company):
+            label = a
+        else:
+            label = f"{a} / {b}"
         for stmt, scope in claims:
             if scope.upper().startswith(ticker):
                 by_label.setdefault(label, []).append(stmt)
     rows = []
     for label, stmts in by_label.items():
+        quant = [s for s in stmts if _QUANT.search(s)]
         strong = [s for s in stmts if _STRONG.search(s)]
-        best = max(strong or stmts, key=len)
+        best = max(quant or strong or stmts, key=len)
         rows.append((label, best, len(stmts)))
-    rows.sort(key=lambda r: (0 if _STRONG.search(r[1]) else 1, -r[2]))
+    rows.sort(
+        key=lambda r: (
+            0 if _QUANT.search(r[1]) else 1,
+            0 if _STRONG.search(r[1]) else 1,
+            -r[2],
+        )
+    )
     return rows
 
 
@@ -690,9 +825,9 @@ def observe_splits(arg: str, cmap: dict) -> str:
         tickers = [t for t, name in FILERS.items() if t == a or a in name or name in a]
         if not tickers:
             return (
-                "SPLITS: name a filer (AAPL, AVGO, CRUS, QCOM, QRVO, SWKS "
-                "or its company name), or `SPLITS *` for all six. Optional "
-                "topic filter: SPLITS <filer> | <term>."
+                f"SPLITS: name a filer ({_FILER_TICKERS} "
+                "or its company name), or `SPLITS *` for all filers. Optional "
+                "topic filter: SPLITS <filer|*> | <term>."
             )
     out = []
     for t in tickers:
@@ -713,15 +848,10 @@ def observe_splits(arg: str, cmap: dict) -> str:
             more = f" (+{n - 1} more)" if n > 1 else ""
             lines.append(f"  {lab}: {stmt[:190]}{more}")
         if len(rows) > 15:
-            lines.append(f"  (+{len(rows) - 15} more counterparts)")
+            hint = "" if term else f" — filter with SPLITS {t} | <term>"
+            lines.append(f"  (+{len(rows) - 15} more counterparts{hint})")
         out.append("\n".join(lines))
     return "\n".join(out)
-
-    # ---------------------------------------------------------------------------
-    # Config / stores (inlined from hop_v2 + ab.index._apply_variant_paths)
-    # ---------------------------------------------------------------------------
-
-    return "\n".join(lines)
 
 
 def _seed_observation(rubric: dict, seeds) -> str:
@@ -805,7 +935,15 @@ async def traverse(question: str, seed_only: bool = False):
         return {"rubric": rubric, "seeds": seeds}
 
     seed_obs = _seed_observation(rubric, seeds)
-    trail: list[str] = [f"[seed] OBSERVATION:\n{seed_obs}"]
+    # Pin [seed] and [opening query] above the sliding step window so they
+    # never scroll out of context on longer traversals.
+    pinned_trail: list[str] = [f"[seed] OBSERVATION:\n{seed_obs}"]
+    step_trail: list[str] = []
+    seen_actions: set[tuple[str, str]] = set()
+
+    def _action_key(verb: str, arg: str) -> tuple[str, str]:
+        return verb.upper(), " ".join(arg.split()).upper()
+
     context: dict = {
         "seed": {
             "seeds": [{"entity": title, "edges": n} for title, n in seeds],
@@ -827,7 +965,7 @@ async def traverse(question: str, seed_only: bool = False):
                 "max_steps": MAX_STEPS,
                 "trail_window": TRAIL_WINDOW,
                 "calls": calls,
-                "trail": trail,
+                "trail": [*pinned_trail, *step_trail],
             },
         }
 
@@ -850,7 +988,9 @@ async def traverse(question: str, seed_only: bool = False):
         oq_obs = run_set_query(oq, roles_index, edge_predicates)
         context["opening_query"] = {"query": oq, "observation": oq_obs}
         if oq_obs:
-            trail.append(f"[opening query: {oq}]\nOBSERVATION:\n{oq_obs}")
+            pinned_trail.append(f"[opening query: {oq}]\nOBSERVATION:\n{oq_obs}")
+            oq_verb, _, oq_arg = oq.strip().partition(" ")
+            seen_actions.add(_action_key(oq_verb, oq_arg))
             print(
                 f"\n[opening query: {oq}]\n  {oq_obs.replace(chr(10), chr(10) + '  ')[:2000]}"
             )
@@ -862,10 +1002,32 @@ async def traverse(question: str, seed_only: bool = False):
         "EVIDENCE RUBRIC — a complete answer fills EVERY slot:\n"
         + "\n".join(f"  {i}. {s}" for i, s in enumerate(slots, 1))
     )
+
+    async def _finalize(last_thought: str, *, empty_value: str | None) -> str | None:
+        reply = await ask(
+            FINALIZE_PROMPT.format(
+                question=question,
+                rubric_block=rubric_block,
+                trail_text="\n\n".join([*pinned_trail, *step_trail]),
+                thought=last_thought or "(none)",
+            )
+        )
+        cleaned = clean_final_answer(reply)
+        still_empty = is_placeholder_answer(cleaned)
+        calls.append({
+            "phase": "finalize",
+            "step": None,
+            **last_call,
+            "parsed": None,
+            "notes": ["the reply was again not an answer"] if still_empty else [],
+        })
+        return empty_value if still_empty else cleaned
+
     # ---- BUILD 3 + 5: frontier / backtracking / stall escalation ----
     seed_names = [t for t, _ in seeds]
     visited: set[str] = set()
     last_gain, prev_filled = 0, 0
+    last_thought = ""
 
     for step in range(1, MAX_STEPS + 1):
         unfilled = [i for i, f in coverage.items() if not f]
@@ -883,27 +1045,42 @@ async def traverse(question: str, seed_only: bool = False):
                 "SEED, or EDGES <node> | <TYPE> to enumerate a role across filers. "
                 "Use TEXT only as a last resort."
             )
-            if step - last_gain >= 2:
+            if step >= 3 and step - last_gain >= 2 and step < MAX_STEPS:
                 unvisited = [s for s in seed_names if resolve(s, desc) not in visited]
+                used_set_verbs = {
+                    v for v, _ in seen_actions if v in {"ROLES", "SHARED", "SPLITS"}
+                }
                 lead = f"STALLED: no new slot filled in {step - last_gain} steps. "
-                progress += (
-                    f"\n\n{lead}STOP repeating. Your next action MUST be a "
-                    "DETERMINISTIC query that answers the open slot in one shot:\n"
-                    "  - 'shared by / serves more than one company' -> SHARED <TYPE> "
-                    "(e.g. SHARED SUPPLIER_OF)\n"
-                    "  - 'one entity that is both X and Y' -> ROLES <T1> & <T2>\n"
-                    "  - a single role's full membership -> ROLES <TYPE>\n"
-                    + (
-                        f"  - or back out to an UNTRIED seed: {unvisited[:5]}\n"
-                        if unvisited
-                        else ""
+                hints = []
+                if "SHARED" not in used_set_verbs:
+                    hints.append(
+                        "  - 'shared by / serves more than one company' -> SHARED <TYPE> (e.g. SHARED SUPPLIER_OF)"
                     )
-                    + "Do NOT repeat an action already in the trail."
+                if "ROLES" not in used_set_verbs:
+                    hints.append(
+                        "  - 'one entity that is both X and Y' -> ROLES <T1> & <T2>, or full role membership -> ROLES <TYPE>"
+                    )
+                if "SPLITS" not in used_set_verbs:
+                    hints.append(
+                        "  - quantified revenue breakdown by geography/segment/topic -> SPLITS * | <term>"
+                    )
+                hints.append(
+                    "  - drill into a specific entity you already saw -> VISIT <ENTITY>, EDGES <ENTITY> | <TYPE>, or READ <A> | <B>"
+                )
+                if unvisited:
+                    hints.append(f"  - or back out to an UNTRIED seed: {unvisited[:5]}")
+                hints.append(
+                    "  - if the trail already holds the evidence for the question, reply ACTION: ANSWER now"
+                )
+                progress += (
+                    f"\n\n{lead}Do NOT repeat any action already in the trail. Pick a DIFFERENT next step:\n"
+                    + "\n".join(hints)
                 )
         else:
             progress = ""
 
-        trail_text = "\n\n".join(trail[-TRAIL_WINDOW:])
+        shown_trail = [*pinned_trail, *step_trail[-TRAIL_WINDOW:]]
+        trail_text = "\n\n".join(shown_trail)
         # The prompt in its four blocks, so the log can say how much of the
         # window each one takes.
         header = f"{SYSTEM}\n\n{EXTRA_ACTIONS}\n\nQUESTION: {question}\n\n"
@@ -942,8 +1119,8 @@ async def traverse(question: str, seed_only: bool = False):
                 "observations": len(observations),
                 "progress": len(tail),
             },
-            "trail_entries_shown": min(len(trail), TRAIL_WINDOW),
-            "trail_entries_total": len(trail),
+            "trail_entries_shown": len(shown_trail),
+            "trail_entries_total": len(pinned_trail) + len(step_trail),
             "parsed": None,
             "thought": "",
             "action": None,
@@ -960,14 +1137,16 @@ async def traverse(question: str, seed_only: bool = False):
                     coverage[int(num)] = val.lower() == "yes"
         filled_n = sum(coverage.values())
         if filled_n > prev_filled:
-            last_gain, prev_filled = step, filled_n
+            last_gain = step
+        prev_filled = filled_n
         print(f"  [coverage {filled_n}/{len(slots)}]", flush=True)
         call["ledger_after"] = ledger()
 
         thought = ""
-        m = re.search(r"THOUGHT:\s*(.+)", text)
-        if m:
-            thought = m.group(1).splitlines()[0].strip()
+        tm = re.search(r"THOUGHT:\s*(.+)", text)
+        if tm:
+            thought = tm.group(1).splitlines()[0].strip()
+            last_thought = thought
         m = re.search(
             r"ACTION:\s*(SEARCH|VISIT|EDGES|READ|TEXT|ROLES|SHARED|SPLITS|ANSWER)\s*(.*)",
             text,
@@ -975,11 +1154,13 @@ async def traverse(question: str, seed_only: bool = False):
         )
         call["thought"] = thought
         if not m:
-            trail.append(
-                f"[step {step}] (unparseable) OBSERVATION: reply in the two-line format."
+            step_trail.append(
+                f"[step {step}] (unparseable) OBSERVATION: reply in the three-line format (THOUGHT / COVERAGE / ACTION)."
             )
             print(f"\n[step {step}] RAW: {text[:160]}")
-            call["observation"] = "reply in the two-line format."
+            call["observation"] = (
+                "reply in the three-line format (THOUGHT / COVERAGE / ACTION)."
+            )
             notes.append("UNPARSEABLE reply: no ACTION line the engine recognises")
             continue
         action_tail = m.group(2).strip().splitlines()
@@ -992,7 +1173,7 @@ async def traverse(question: str, seed_only: bool = False):
         call["action"] = {"verb": verb, "arg": arg}
 
         if verb == "ANSWER":
-            rest, echoed = strip_menu_echo(text[text.find("ANSWER") + 6 :])
+            rest, echoed = strip_menu_echo(text[m.end(1) :])
             if echoed:
                 notes.append(
                     "MENU ECHO: the reply repeated the action menu's wording "
@@ -1008,31 +1189,12 @@ async def traverse(question: str, seed_only: bool = False):
                     + "; the engine asked for the answer itself"
                 )
                 print(f"\n[step {step}] ANSWER carried no answer text; asking for it")
-                reply = await ask(
-                    FINALIZE_PROMPT.format(
-                        question=question,
-                        rubric_block=rubric_block,
-                        trail_text="\n\n".join(trail),
-                        thought=thought or "(none)",
-                    )
-                )
-                rest = clean_final_answer(reply)
-                still_empty = is_placeholder_answer(rest)
-                calls.append({
-                    "phase": "finalize",
-                    "step": None,
-                    **last_call,
-                    "parsed": None,
-                    "notes": ["the reply was again not an answer"]
-                    if still_empty
-                    else [],
-                })
-                if still_empty:
-                    rest = ""
+                rest = await _finalize(thought, empty_value="") or ""
             print(f"{'=' * 76}\nFINAL ANSWER (after {step} steps):\n{rest}")
             return finish(rest, step)
 
-        if any(f"ACTION: {verb} {arg}\n" in t for t in trail):
+        key = _action_key(verb, arg)
+        if key in seen_actions:
             obs = (
                 f"You already ran `{verb} {arg}`. Try READ <A> | <B> for source "
                 f"text, EDGES <node> | <TYPE>, or ANSWER."
@@ -1040,54 +1202,69 @@ async def traverse(question: str, seed_only: bool = False):
             notes.append(
                 "REPEATED action: the engine returned a reminder instead of running it"
             )
-        elif verb == "SEARCH":
-            obs = observe_search(arg, adj, desc)
-        elif verb == "READ":
-            if "|" in arg:
-                na, nb = (p.strip() for p in arg.split("|", 1))
-                ra, rb = resolve(na, desc), resolve(nb, desc)
-                obs = (
-                    observe_read(ra, rb, edge_sources, chunks, chunk_doc)
-                    if ra and rb
-                    else f'READ "{arg}": could not resolve both names.'
-                )
-            else:
-                obs = "READ: use READ <ENTITY A> | <ENTITY B>."
-        elif verb == "ROLES":
-            obs = observe_roles(arg, roles_index)
-        elif verb == "SHARED":
-            obs = observe_shared(arg, roles_index)
-        elif verb == "SPLITS":
-            obs = observe_splits(arg, edge_predicates)
-        elif verb == "TEXT":
-            obs = text_recover(config, arg, chunks, chunk_doc)
-        elif verb == "EDGES":
-            if "|" in arg:
-                name, term = (p.strip() for p in arg.split("|", 1))
-            else:
-                parts = arg.rsplit(None, 1)
-                name, term = (parts[0], parts[1]) if len(parts) == 2 else (arg, "")
-            node = resolve(name, desc)
-            obs = (
-                observe_edges_filter(node, term, adj, desc, edge_predicates)
-                if node and term
-                else f'EDGES "{arg}": use EDGES <NAME> | <keyword>.'
-            )
-        else:  # VISIT
-            node = resolve(arg, desc)
-            if node:
-                visited.add(node)
-                obs = observe_visit(node, adj, desc, edge_predicates)
-            else:
-                obs = f'VISIT "{arg}": no such entity. SEARCH first.'
+        else:
+            seen_actions.add(key)
+            if verb == "SEARCH":
+                obs = observe_search(arg, adj, desc)
+            elif verb == "READ":
+                if "|" in arg:
+                    na, nb = (p.strip() for p in arg.split("|", 1))
+                    ra, rb = resolve(na, desc), resolve(nb, desc)
+                    if ra and rb:
+                        obs = observe_read(ra, rb, edge_sources, chunks, chunk_doc)
+                    else:
+                        missing = [n for n, r in ((na, ra), (nb, rb)) if not r]
+                        obs = (
+                            f'READ "{arg}": unknown entit'
+                            + ("y " if len(missing) == 1 else "ies ")
+                            + ", ".join(f'"{x}"' for x in missing)
+                            + ". Use SEARCH to find exact entity names."
+                        )
+                else:
+                    obs = "READ: use READ <ENTITY A> | <ENTITY B>."
+            elif verb == "ROLES":
+                obs = observe_roles(arg, roles_index)
+            elif verb == "SHARED":
+                obs = observe_shared(arg, roles_index)
+            elif verb == "SPLITS":
+                obs = observe_splits(arg, edge_predicates)
+            elif verb == "TEXT":
+                obs = text_recover(config, arg, chunks, chunk_doc)
+            elif verb == "EDGES":
+                if "|" in arg:
+                    name, term = (p.strip() for p in arg.split("|", 1))
+                else:
+                    parts = arg.rsplit(None, 1)
+                    name, term = (parts[0], parts[1]) if len(parts) == 2 else (arg, "")
+                if not name or not term:
+                    obs = f'EDGES "{arg}": use EDGES <ENTITY NAME> | <TYPE or keyword>.'
+                else:
+                    node = resolve(name, desc)
+                    obs = (
+                        observe_edges_filter(node, term, adj, desc, edge_predicates)
+                        if node
+                        else f'EDGES "{arg}": unknown entity "{name}". Use SEARCH {name} to find its exact name.'
+                    )
+            else:  # VISIT
+                node = resolve(arg, desc)
+                if node:
+                    visited.add(node)
+                    obs = observe_visit(node, adj, desc, edge_predicates)
+                else:
+                    obs = f'VISIT "{arg}": no such entity. SEARCH first.'
         print("  " + obs.replace("\n", "\n  ")[:2000])
         call["observation"] = obs
-        trail.append(
+        step_trail.append(
             f"[step {step}] THOUGHT: {thought}\nACTION: {verb} {arg}\nOBSERVATION:\n{obs}"
         )
 
-    print("\n(out of steps without ANSWER)")
-    return finish(None, MAX_STEPS)
+    print("\n(out of steps without ANSWER; asking for final answer)")
+    final_answer = await _finalize(last_thought, empty_value=None)
+    if final_answer:
+        print(
+            f"{'=' * 76}\nFINAL ANSWER (finalized after {MAX_STEPS} steps):\n{final_answer}"
+        )
+    return finish(final_answer, MAX_STEPS)
 
 
 # ---------------------------------------------------------------------------
@@ -1196,9 +1373,15 @@ async def batch(log: bool = True) -> None:
     run = None
     for i, q in enumerate(PRED_QUESTIONS, 1):
         out = outdir / f"hopv4_pq{i}.txt"
-        if out.exists() and out.stat().st_size > 100:
-            print(f"skip pq{i} (done)", flush=True)
-            continue
+        if out.exists():
+            prev = out.read_text(encoding="utf-8").strip()
+            if (
+                len(prev) > 100
+                and not prev.startswith("[ERROR]")
+                and prev != "(no answer within step budget)"
+            ):
+                print(f"skip pq{i} (done)", flush=True)
+                continue
         print(f"\n{'#' * 76}\n# hopv4 pq{i}: {q}\n{'#' * 76}", flush=True)
         if log and run is None:
             run = start_run("hop-v4-batch", {"suite": "pred_questions"})

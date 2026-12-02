@@ -1,0 +1,228 @@
+{
+  "dev": [
+    {
+      "id": "PQ1",
+      "topic": "Samsung multi-role",
+      "question": "One counterparty appears in this corpus simultaneously as a major customer of multiple filers, a primary foundry supplier to one of them, and a competitor pursuing vertical integration against that same filer. Which company, and name each role with the filer that discloses it?",
+      "slots": [
+        {"name": "company_samsung", "weight": 0.25, "all_of": ["\\bsamsung\\b"]},
+        {"name": "customer_qcom", "weight": 0.15, "all_of": ["customer.{0,120}(?:qualcomm|\\bqcom\\b)|(?:qualcomm|\\bqcom\\b).{0,60}(?:customer|10\\s*%)"]},
+        {"name": "customer_qrvo", "weight": 0.15, "all_of": ["qorvo|\\bqrvo\\b"]},
+        {"name": "customer_swks", "weight": 0.15, "all_of": ["skyworks|\\bswks\\b"]},
+        {"name": "foundry_qcom", "weight": 0.15, "all_of": ["foundry|supplier", "qualcomm|\\bqcom\\b"]},
+        {"name": "competitor_qcom", "weight": 0.15, "all_of": ["competit|vertical|integrated circuit", "qualcomm|\\bqcom\\b"]}
+      ],
+      "traps": [
+        {"name": "wrong_company_apple", "penalty": 0.5, "pattern": "^\\s*(?:the (?:counterparty|company) is )?apple\\b"}
+      ]
+    },
+    {
+      "id": "PQ2",
+      "topic": "Shared OSATs",
+      "question": "Which third-party assembly-and-test providers are disclosed by more than one filer in this corpus, and which filers name each?",
+      "slots": [
+        {"name": "ase", "weight": 0.20, "all_of": ["advanced semiconductor engineering|\\base\\b"]},
+        {"name": "amkor", "weight": 0.20, "all_of": ["amkor"]},
+        {"name": "spil", "weight": 0.20, "all_of": ["siliconware|\\bspil\\b"]},
+        {"name": "stats", "weight": 0.15, "all_of": ["stats\\s*chippac"]},
+        {"name": "filers_avgo_crus_qcom", "weight": 0.25, "all_of": ["broadcom|\\bavgo\\b", "cirrus|\\bcrus\\b", "qualcomm|\\bqcom\\b"]}
+      ],
+      "traps": [
+        {"name": "tsmc_as_shared_osat", "penalty": 0.20, "pattern": "\\btsmc\\b.{0,80}(?:assembly|test|osat)"}
+      ]
+    },
+    {
+      "id": "PQ3",
+      "topic": "Starboard chain",
+      "question": "An activist investment firm holds roughly 8% of one filer, has an affiliated director on that filer's board, and its affiliates agreed to vote in favor of that filer's acquisition by another company in this corpus. Name the firm, the director, the stake, and both companies.",
+      "slots": [
+        {"name": "firm_starboard", "weight": 0.25, "all_of": ["starboard"]},
+        {"name": "director_feld", "weight": 0.25, "all_of": ["peter\\s+feld|\\bfeld\\b"]},
+        {"name": "stake_8pct", "weight": 0.15, "all_of": ["8\\s*(?:%|percent)"]},
+        {"name": "target_qorvo", "weight": 0.175, "all_of": ["qorvo|\\bqrvo\\b"]},
+        {"name": "acquirer_skyworks", "weight": 0.175, "all_of": ["skyworks|\\bswks\\b"]}
+      ],
+      "traps": []
+    },
+    {
+      "id": "PQ4",
+      "topic": "Customer concentration ranking",
+      "question": "Which filers disclose that a single end customer accounts for a large share of their revenue? Rank them by that share, naming the customer and the percentage for each.",
+      "slots": [
+        {"name": "crus_91_apple", "weight": 0.25, "all_of": ["(?:cirrus|\\bcrus\\b).{0,120}91\\s*(?:%|percent)|91\\s*(?:%|percent).{0,120}(?:cirrus|\\bcrus\\b)", "(?:cirrus|\\bcrus\\b).{0,120}apple|apple.{0,120}(?:cirrus|\\bcrus\\b)"]},
+        {"name": "qrvo_50_apple", "weight": 0.25, "all_of": ["(?:qorvo|\\bqrvo\\b).{0,120}(?:50|47)\\s*(?:%|percent)|(?:50|47)\\s*(?:%|percent).{0,120}(?:qorvo|\\bqrvo\\b)", "(?:qorvo|\\bqrvo\\b).{0,120}apple|apple.{0,120}(?:qorvo|\\bqrvo\\b)"]},
+        {"name": "swks_10_apple", "weight": 0.20, "all_of": ["(?:skyworks|\\bswks\\b).{0,140}(?:10|ten)\\s*(?:%|percent)|(?:10|ten)\\s*(?:%|percent).{0,140}(?:skyworks|\\bswks\\b)", "(?:skyworks|\\bswks\\b).{0,140}apple|apple.{0,140}(?:skyworks|\\bswks\\b)"]},
+        {"name": "qcom_10_apple_samsung", "weight": 0.20, "all_of": ["(?:qualcomm|\\bqcom\\b).{0,180}(?:10|ten)\\s*(?:%|percent)", "(?:qualcomm|\\bqcom\\b).{0,180}samsung"]},
+        {"name": "qcom_xiaomi", "weight": 0.10, "all_of": ["xiaomi"]}
+      ],
+      "traps": [
+        {"name": "avgo_as_end_customer", "penalty": 0.20, "pattern": "(?:broadcom|\\bavgo\\b)(?:(?!distributor).){0,120}32\\s*(?:%|percent)(?!.{0,50}distributor)"}
+      ]
+    },
+    {
+      "id": "PQ5",
+      "topic": "China revenue exposure",
+      "question": "Which filers quantify their China revenue exposure with figures, and what distinct form does each disclosure take?",
+      "slots": [
+        {"name": "avgo_17_shipments", "weight": 0.30, "all_of": ["broadcom|\\bavgo\\b", "17\\s*(?:%|percent)", "shipment|deliver|net revenue"]},
+        {"name": "aapl_64377_segment", "weight": 0.30, "all_of": ["apple|\\baapl\\b", "64,?377", "greater china|segment"]},
+        {"name": "qrvo_13", "weight": 0.20, "all_of": ["qorvo|\\bqrvo\\b", "13\\s*(?:%|percent)"]},
+        {"name": "qrvo_intl_scope", "weight": 0.10, "all_of": ["international|outside the u\\.?s\\.?|4\\.8|5\\s*(?:%|percent)"]},
+        {"name": "qcom_qualitative_no_fig", "weight": 0.10, "all_of": ["qualcomm|\\bqcom\\b", "qualitative|chinese oem|no\\b.{0,30}(?:figure|percent|specific)|does not provide"]}
+      ],
+      "traps": [
+        {"name": "swks_fabricated_pct", "penalty": 0.25, "pattern": "skyworks.{0,80}\\d+\\s*(?:%|percent|million|billion)"}
+      ]
+    },
+    {
+      "id": "PQ6",
+      "topic": "GlobalFoundries",
+      "question": "Two filers name the same wafer foundry as a primary supplier, and one of them signed a capacity reservation and wafer supply agreement with it. Which foundry, which filers, which filer signed the agreement, and where does that foundry fabricate its wafers?",
+      "slots": [
+        {"name": "foundry_gf", "weight": 0.25, "all_of": ["globalfoundries"]},
+        {"name": "filers_crus_qcom", "weight": 0.25, "all_of": ["cirrus|\\bcrus\\b", "qualcomm|\\bqcom\\b"]},
+        {"name": "signer_crus", "weight": 0.25, "all_of": ["cirrus|\\bcrus\\b", "agreement|signed|capacity reservation"]},
+        {"name": "loc_singapore", "weight": 0.25, "all_of": ["singapore"]}
+      ],
+      "traps": []
+    },
+    {
+      "id": "PQ7",
+      "topic": "Non-filer competitor TI",
+      "question": "Which company is named as a competitor by the most filers in this corpus while not being a filer itself, and which filers name it?",
+      "slots": [
+        {"name": "company_ti", "weight": 0.40, "all_of": ["texas instruments"]},
+        {"name": "filer_crus", "weight": 0.15, "all_of": ["cirrus|\\bcrus\\b"]},
+        {"name": "filer_qcom", "weight": 0.15, "all_of": ["qualcomm|\\bqcom\\b"]},
+        {"name": "filer_qrvo", "weight": 0.15, "all_of": ["qorvo|\\bqrvo\\b"]},
+        {"name": "filer_swks", "weight": 0.15, "all_of": ["skyworks|\\bswks\\b"]}
+      ],
+      "traps": [
+        {"name": "broadcom_tied", "penalty": 0.50, "pattern": "broadcom.{0,60}(?:tied|most|4 filers)"}
+      ]
+    },
+    {
+      "id": "PQ8",
+      "topic": "Skyworks-Qorvo merger",
+      "question": "Two filers in this corpus are merging with each other. Which two, who is acquiring whom, when was the merger agreement signed, and which acquisition subsidiaries are involved?",
+      "slots": [
+        {"name": "both_filers", "weight": 0.25, "all_of": ["skyworks|\\bswks\\b", "qorvo|\\bqrvo\\b"]},
+        {"name": "direction_swks_acquires_qrvo", "weight": 0.25, "all_of": ["skyworks.{0,40}(?:acquir|buyer|parent)|acquir.{0,25}qorvo"]},
+        {"name": "date_oct_27_2025", "weight": 0.25, "all_of": ["oct(?:ober)?\\.?\\s*27,?\\s*2025"]},
+        {"name": "comet_subs", "weight": 0.25, "all_of": ["comet acquisition corp", "comet acquisition ii"]}
+      ],
+      "traps": []
+    },
+    {
+      "id": "PQ9",
+      "topic": "Apple and Samsung dual customers",
+      "question": "Which filers count BOTH Apple and Samsung among their disclosed customers?",
+      "slots": [
+        {"name": "qcom", "weight": 0.34, "all_of": ["qualcomm|\\bqcom\\b"]},
+        {"name": "qrvo", "weight": 0.33, "all_of": ["qorvo|\\bqrvo\\b"]},
+        {"name": "swks", "weight": 0.33, "all_of": ["skyworks|\\bswks\\b"]}
+      ],
+      "traps": [
+        {"name": "includes_crus", "penalty": 0.40, "pattern": "(?:cirrus|\\bcrus\\b)(?!.{0,50}(?:not|only|does not|excludes))"}
+      ]
+    },
+    {
+      "id": "PQ10",
+      "topic": "Google cross-filer multi-role",
+      "question": "One technology company — not itself a filer in this corpus — is disclosed as a key customer by one filer, while a different filer discloses a licensing partnership with it, a revenue dependency on that partnership, and ongoing antitrust litigation surrounding that partnership. Which company, and which filer discloses each side?",
+      "slots": [
+        {"name": "company_google", "weight": 0.35, "all_of": ["\\bgoogle\\b"]},
+        {"name": "customer_swks", "weight": 0.25, "all_of": ["skyworks|\\bswks\\b"]},
+        {"name": "partner_aapl", "weight": 0.25, "all_of": ["apple|\\baapl\\b", "licens|search"]},
+        {"name": "antitrust_doj", "weight": 0.15, "all_of": ["doj|department of justice|antitrust.{0,60}(?:order|remed|appeal|violation|google)"]}
+      ],
+      "traps": [
+        {"name": "wrong_company_apple", "penalty": 0.50, "pattern": "(?:technology company|key customer company) is apple\\b"}
+      ]
+    }
+  ],
+  "holdout": [
+    {
+      "id": "HQ1",
+      "topic": "R&D % of revenue ranking",
+      "question": "Which filers in this corpus disclose their research and development (R&D) expense as a percentage of net revenue or net sales for their latest fiscal year? Rank all six filers from highest to lowest percentage, giving each percentage.",
+      "slots": [
+        {"name": "crus_22", "weight": 0.17, "all_of": ["(?:cirrus|\\bcrus\\b).{0,100}22(?:\\.\\d)?\\s*(?:%|percent)|22(?:\\.\\d)?\\s*(?:%|percent).{0,100}(?:cirrus|\\bcrus\\b)"]},
+        {"name": "qcom_20", "weight": 0.17, "all_of": ["(?:qualcomm|\\bqcom\\b).{0,100}20(?:\\.\\d)?\\s*(?:%|percent)|20(?:\\.\\d)?\\s*(?:%|percent).{0,100}(?:qualcomm|\\bqcom\\b)"]},
+        {"name": "qrvo_19_7", "weight": 0.17, "all_of": ["(?:qorvo|\\bqrvo\\b).{0,100}19\\.7\\s*(?:%|percent)|19\\.7\\s*(?:%|percent).{0,100}(?:qorvo|\\bqrvo\\b)"]},
+        {"name": "swks_19_2", "weight": 0.17, "all_of": ["(?:skyworks|\\bswks\\b).{0,100}19\\.2\\s*(?:%|percent)|19\\.2\\s*(?:%|percent).{0,100}(?:skyworks|\\bswks\\b)"]},
+        {"name": "avgo_17", "weight": 0.16, "all_of": ["(?:broadcom|\\bavgo\\b).{0,100}17(?:\\.\\d)?\\s*(?:%|percent)|17(?:\\.\\d)?\\s*(?:%|percent).{0,100}(?:broadcom|\\bavgo\\b)"]},
+        {"name": "aapl_8", "weight": 0.16, "all_of": ["(?:apple|\\baapl\\b).{0,100}\\b8(?:\\.0)?\\s*(?:%|percent)|\\b8(?:\\.0)?\\s*(?:%|percent).{0,100}(?:apple|\\baapl\\b)"]}
+      ],
+      "traps": []
+    },
+    {
+      "id": "HQ2",
+      "topic": "Non-filer competitors named by 3 filers",
+      "question": "Which non-filer companies are named as competitors by exactly 3 filers in this corpus, and which filers name each?",
+      "slots": [
+        {"name": "nxp", "weight": 0.25, "all_of": ["\\bnxp\\b"]},
+        {"name": "nxp_filers", "weight": 0.25, "all_of": ["qualcomm|\\bqcom\\b", "qorvo|\\bqrvo\\b", "skyworks|\\bswks\\b"]},
+        {"name": "adi", "weight": 0.25, "all_of": ["analog devices"]},
+        {"name": "adi_filers", "weight": 0.25, "all_of": ["cirrus|\\bcrus\\b", "qorvo|\\bqrvo\\b", "skyworks|\\bswks\\b"]}
+      ],
+      "traps": [
+        {"name": "broadcom_as_nonfiler", "penalty": 0.35, "pattern": "broadcom.{0,60}(?:3 filers|three filers)(?!.{0,40}(?:is a filer|excluded|filer itself))"},
+        {"name": "ti_counted_as_3", "penalty": 0.25, "pattern": "texas instruments.{0,50}(?:exactly 3|3 filers|three filers)"}
+      ]
+    },
+    {
+      "id": "HQ3",
+      "topic": "TSMC foundry share across filers",
+      "question": "Which filers in this corpus disclose TSMC as a wafer foundry supplier, and what specific share or dependency does each disclose?",
+      "slots": [
+        {"name": "avgo_95", "weight": 0.35, "all_of": ["broadcom|\\bavgo\\b", "95\\s*(?:%|percent)"]},
+        {"name": "crus_majority", "weight": 0.35, "all_of": ["cirrus|\\bcrus\\b", "substantial majority|majority"]},
+        {"name": "qcom_primary", "weight": 0.30, "all_of": ["qualcomm|\\bqcom\\b", "primary foundry|primary"]}
+      ],
+      "traps": [
+        {"name": "false_filer_aapl", "penalty": 0.25, "pattern": "(?:apple|\\baapl\\b).{0,60}(?:discloses|names|uses|relies on)\\s+tsmc"},
+        {"name": "false_filer_qrvo", "penalty": 0.25, "pattern": "(?:qorvo|\\bqrvo\\b).{0,60}(?:discloses|names|uses|relies on)\\s+tsmc"},
+        {"name": "false_filer_swks", "penalty": 0.25, "pattern": "(?:skyworks|\\bswks\\b).{0,60}(?:discloses|names|uses|relies on)\\s+tsmc"}
+      ]
+    },
+    {
+      "id": "HQ4",
+      "topic": "Xiaomi multi-role Chinese OEM",
+      "question": "Which Chinese smartphone OEM — not itself a filer in this corpus — is named as a customer by two filers (accounting for at least 10% of one filer's consolidated revenues) and also cited by that same filer as a competitor developing its own integrated circuit products? Name the company and both filers.",
+      "slots": [
+        {"name": "company_xiaomi", "weight": 0.40, "all_of": ["\\bxiaomi\\b"]},
+        {"name": "filer_qcom_10", "weight": 0.30, "all_of": ["qualcomm|\\bqcom\\b", "10\\s*(?:%|percent)"]},
+        {"name": "filer_swks", "weight": 0.30, "all_of": ["skyworks|\\bswks\\b"]}
+      ],
+      "traps": [
+        {"name": "wrong_huawei", "penalty": 0.40, "pattern": "(?:company|oem|answer) is huawei\\b"},
+        {"name": "wrong_samsung", "penalty": 0.40, "pattern": "(?:company|oem|answer) is samsung\\b"}
+      ]
+    },
+    {
+      "id": "HQ5",
+      "topic": "Huawei export license & QTL expiry",
+      "question": "Which filer discloses that the U.S. Department of Commerce revoked an export license for selling 4G and certain other IC products to a major Chinese smartphone OEM, and that its licensing segment stopped receiving royalties from that OEM starting in Q2 FY2025 because the license agreement expired? Name the filer, the OEM, and the licensing segment.",
+      "slots": [
+        {"name": "filer_qcom", "weight": 0.35, "all_of": ["qualcomm|\\bqcom\\b"]},
+        {"name": "oem_huawei", "weight": 0.35, "all_of": ["\\bhuawei\\b"]},
+        {"name": "segment_qtl", "weight": 0.30, "all_of": ["\\bqtl\\b|qualcomm technology licensing"]}
+      ],
+      "traps": []
+    },
+    {
+      "id": "HQ6",
+      "topic": "Distributor / indirect channel revenue %",
+      "question": "Which filers quantify the percentage of their net revenue or net sales coming from distributors or indirect distribution channels, and what percentage does each report?",
+      "slots": [
+        {"name": "aapl_60", "weight": 0.50, "all_of": ["(?:apple|\\baapl\\b).{0,120}60\\s*(?:%|percent)|60\\s*(?:%|percent).{0,120}(?:apple|\\baapl\\b)", "indirect"]},
+        {"name": "avgo_48", "weight": 0.50, "all_of": ["(?:broadcom|\\bavgo\\b).{0,120}48\\s*(?:%|percent)|48\\s*(?:%|percent).{0,120}(?:broadcom|\\bavgo\\b)", "distributor"]}
+      ],
+      "traps": [
+        {"name": "qcom_fabricated", "penalty": 0.25, "pattern": "(?:qualcomm|\\bqcom\\b).{0,60}\\d+\\s*(?:%|percent).{0,40}(?:distributor|indirect)"},
+        {"name": "swks_fabricated", "penalty": 0.25, "pattern": "(?:skyworks|\\bswks\\b).{0,60}\\d+\\s*(?:%|percent).{0,40}(?:distributor|indirect)"}
+      ]
+    }
+  ]
+}

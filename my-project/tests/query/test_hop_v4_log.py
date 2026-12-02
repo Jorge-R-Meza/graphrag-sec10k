@@ -121,14 +121,21 @@ def test_unparseable_and_out_of_steps(monkeypatch):
     monkeypatch.setattr(v4, "MAX_STEPS", 2)
     _fake_engine(
         monkeypatch,
-        [RUBRIC_REPLY, "I am not sure what to do.", "THOUGHT: x\nACTION: VISIT APPLE"],
+        [
+            RUBRIC_REPLY,
+            "I am not sure what to do.",
+            "THOUGHT: x\nACTION: VISIT APPLE",
+            "",  # finalize fallback also returns nothing -> out of steps (None)
+        ],
     )
     result = asyncio.run(v4.traverse("Who supplies Apple?"))
     assert result["answer"] is None
     calls = result["trace"]["calls"]
+    assert [c["phase"] for c in calls] == ["rubric", "select", "select", "finalize"]
     assert calls[1]["parsed"] is None
     assert any(n.startswith("UNPARSEABLE") for n in calls[1]["notes"])
     assert any(n.startswith("OUT OF STEPS") for n in calls[2]["notes"])
+    assert not any(n.startswith("STALLED") for n in calls[2]["notes"])
     assert calls[2]["action"] == {"verb": "VISIT", "arg": "APPLE"}
 
 
@@ -148,6 +155,7 @@ ECHO_STEP = (
         "answer the question, citing what the trail showed",
         "The question citing what the trail showed",
         "<final answer>",
+        "the question",
         "the question, citing what the trail showed (see above)",
     ],
 )
