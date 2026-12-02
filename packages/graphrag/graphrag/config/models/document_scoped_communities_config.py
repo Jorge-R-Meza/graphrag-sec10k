@@ -1,7 +1,7 @@
 # Copyright (c) 2024 Microsoft Corporation.
 # Licensed under the MIT License
 
-"""Parameterization settings for document-scoped communities configuration."""
+"""Parameterization settings for document-scoped community detection."""
 
 from pydantic import BaseModel, Field
 
@@ -9,42 +9,56 @@ from graphrag.config.defaults import graphrag_config_defaults
 
 
 class DocumentScopedCommunitiesConfig(BaseModel):
-    """Configuration for document-scoped community detection.
-
-    Partitions the community structure by source document so that Leiden
-    clustering runs independently per document. Cross-document edges remain
-    in the relationships table but do not influence community membership.
-    Measured global search improvement +21 points (51%→78%).
-    """
+    """Configuration section for scoping communities to their source documents."""
 
     enabled: bool = Field(
-        description="Enable document-scoped community detection.",
-        default=False,
+        description=(
+            "Whether to partition community detection by source document. "
+            "Each entity is assigned to its dominant source document (by "
+            "text-unit count) and Leiden clustering runs per document, so no "
+            "community ever mixes entities from different documents. "
+            "Cross-document relationships remain in the graph for local "
+            "search; they are only excluded from community structure."
+        ),
+        default=graphrag_config_defaults.document_scoped_communities.enabled,
     )
     stamp_reports: bool = Field(
-        description="Prepend a SOURCE DOCUMENT header to each community context block passed to the report generation LLM.",
-        default=True,
+        description=(
+            "When document scoping is enabled, prepend a 'SOURCE DOCUMENT' "
+            "header to each community's report-generation context and carry "
+            "a document_ids column onto communities and community reports, "
+            "so reports identify which document they describe."
+        ),
+        default=graphrag_config_defaults.document_scoped_communities.stamp_reports,
     )
     exclude_documents: list[str] = Field(
         description=(
-            "List of regex patterns matched against document titles. "
-            "Entities grounded only in matching documents are excluded from "
-            "community assignment. Matching documents' text units do not count "
-            "toward dominant-document scoring. Entities and relationships still "
-            "appear in the graph."
+            "Regex patterns matched against document titles. Matching "
+            "documents are excluded from community formation: their text "
+            "units don't count toward entity document assignment, and "
+            "entities grounded only in excluded documents join no community. "
+            "The entities and relationships themselves remain in the graph."
         ),
-        default_factory=list,
+        default=graphrag_config_defaults.document_scoped_communities.exclude_documents,
     )
     group_pattern: str | None = Field(
         description=(
-            "Regex applied to each document title (via re.sub with group_replacement) "
-            "to assign a community group key, e.g. '^([A-Z.-]+)_10k_.*$' groups all "
-            "filings for the same ticker together. Non-matching titles are treated as "
-            "their own group."
+            "Regex applied to each document title (via re.sub with "
+            "group_replacement) to derive the clustering partition key. Lets "
+            "several documents share one scope group, e.g. all of a "
+            "company's filings: pattern '^([A-Z.-]+)_10k_' + replacement "
+            "'\\1' groups JPM_10k_2022/2023/2024 under 'JPM', so communities "
+            "may span a company's filings but never mix companies. Titles "
+            "that don't match are left unchanged (per-document scoping). "
+            "None (default) partitions per document."
         ),
         default=graphrag_config_defaults.document_scoped_communities.group_pattern,
     )
     group_replacement: str = Field(
-        description="Replacement template for group_pattern (re.sub syntax; backreferences allowed).",
+        description=(
+            "Replacement template for group_pattern (re.sub syntax; "
+            "backreferences like '\\1' allowed). Default keeps the first "
+            "capture group."
+        ),
         default=graphrag_config_defaults.document_scoped_communities.group_replacement,
     )

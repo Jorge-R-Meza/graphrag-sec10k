@@ -51,3 +51,33 @@ def filter_orphan_relationships(
             dropped,
         )
     return filtered
+
+
+def merge_entities(entity_dfs) -> pd.DataFrame:
+    """Merge per-chunk entity frames: group on (title, type), aggregate sources."""
+    all_entities = pd.concat(entity_dfs, ignore_index=True)
+    return (
+        all_entities
+        .groupby(["title", "type"], sort=False)
+        .agg(
+            description=("description", list),
+            text_unit_ids=("source_id", list),
+            frequency=("source_id", "count"),
+        )
+        .reset_index()
+    )
+
+
+def merge_relationships(relationship_dfs) -> pd.DataFrame:
+    """Merge per-chunk relationship frames: group on (source, target), sum weights."""
+    all_relationships = pd.concat(relationship_dfs, ignore_index=False)
+    return (
+        all_relationships
+        .groupby(["source", "target"], sort=False)
+        .agg(
+            description=("description", list),
+            text_unit_ids=("source_id", list),
+            weight=("weight", "sum"),
+        )
+        .reset_index()
+    )

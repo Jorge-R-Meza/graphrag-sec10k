@@ -1,0 +1,4 @@
+{
+  "type": "minor",
+  "description": "chunking: max_chunks_per_document / max_total_chunks limits with first-N or seeded-random chunk_selection"
+}

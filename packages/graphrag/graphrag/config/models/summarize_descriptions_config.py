@@ -42,12 +42,6 @@ class SummarizeDescriptionsConfig(BaseModel):
         description="Maximum tokens to submit from the input entity descriptions.",
         default=graphrag_config_defaults.summarize_descriptions.max_input_tokens,
     )
-    max_tokens: int | None = Field(
-        description="Override max_tokens for the LLM response during summarization. "
-        "When set, overrides the global model max_tokens for summarization calls only. "
-        "Useful for reducing gateway resource allocation when summaries are short.",
-        default=None,
-    )
 
     def resolved_prompts(self) -> SummarizeDescriptionsPrompts:
         """Get the resolved description summarization prompts."""

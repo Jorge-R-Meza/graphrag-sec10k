@@ -23,6 +23,7 @@ from graphrag.index.run.utils import create_run_context
 from graphrag.index.typing.context import PipelineRunContext
 from graphrag.index.typing.pipeline import Pipeline
 from graphrag.index.typing.pipeline_run_result import PipelineRunResult
+from graphrag.index.utils.pickle_checkpoints import configure_checkpoints
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +37,10 @@ async def run_pipeline(
     input_documents: pd.DataFrame | None = None,
 ) -> AsyncIterable[PipelineRunResult]:
     """Run all workflows using a simplified pipeline."""
+    # Apply the checkpoints config to the pickle-checkpoint recovery layer
+    # before any workflow can write or restore an item.
+    configure_checkpoints(config.checkpoints.enabled, config.checkpoints.dir)
+
     input_storage = create_storage(config.input_storage)
 
     output_storage = create_storage(config.output_storage)
@@ -123,12 +128,6 @@ async def _run_pipeline(
 
     last_workflow = "<startup>"
 
-    # Reset the circuit breaker at the start of every pipeline run.
-    from graphrag_llm.circuit_breaker import get_breaker
-    get_breaker().reset()
-    # Clear any stale pause record from a previous run.
-    context.state.pop("paused", None)
-
     try:
         await _dump_stats_json(context)
         await _dump_context_json(context)
@@ -152,14 +151,7 @@ async def _run_pipeline(
                 break
 
         context.stats.total_runtime = time.time() - start_time
-        if context.state.get("paused"):
-            p = context.state["paused"]
-            logger.warning(
-                "Indexing pipeline PAUSED at %s (%s). Re-run 'graphrag index' to resume.",
-                p["workflow"], p["reason"],
-            )
-        else:
-            logger.info("Indexing pipeline complete.")
+        logger.info("Indexing pipeline complete.")
         await _dump_stats_json(context)
         await _dump_context_json(context)
 

@@ -12,6 +12,7 @@ from graphrag.data_model.schemas import (
     COMMUNITY_ID,
     COMMUNITY_LEVEL,
     COVARIATE_IDS,
+    DOCUMENT_IDS,
     EDGE_DEGREE,
     EDGE_WEIGHT,
     ENTITY_IDS,
@@ -68,6 +69,8 @@ def entities_typed(df: pd.DataFrame) -> pd.DataFrame:
         df[NODE_FREQUENCY] = _safe_int(df[NODE_FREQUENCY], 0)
     if NODE_DEGREE in df.columns:
         df[NODE_DEGREE] = _safe_int(df[NODE_DEGREE], 0)
+    if DOCUMENT_IDS in df.columns:
+        df[DOCUMENT_IDS] = df[DOCUMENT_IDS].apply(_split_list_column)
 
     return df
 
@@ -82,6 +85,8 @@ def relationships_typed(df: pd.DataFrame) -> pd.DataFrame:
         df[EDGE_DEGREE] = _safe_int(df[EDGE_DEGREE], 0)
     if TEXT_UNIT_IDS in df.columns:
         df[TEXT_UNIT_IDS] = df[TEXT_UNIT_IDS].apply(_split_list_column)
+    if DOCUMENT_IDS in df.columns:
+        df[DOCUMENT_IDS] = df[DOCUMENT_IDS].apply(_split_list_column)
 
     return df
 

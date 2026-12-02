@@ -1,0 +1,4 @@
+{
+  "type": "minor",
+  "description": "Add inline_endpoint_classification option to two-phase extraction: classify new relationship endpoints per chunk with the chunk text in context, enabling passage-grounded entity descriptions and multi-pass convergence"
+}

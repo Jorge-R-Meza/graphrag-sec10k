@@ -1,0 +1,11 @@
+# Committed light theme: chart colors are validated against a light surface
+# (pipeline_viz/theme.py). Deliberate single-mode commitment.
+[theme]
+base = "light"
+primaryColor = "#2a78d6"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#f9f9f7"
+textColor = "#0b0b0b"
+
+[browser]
+gatherUsageStats = false

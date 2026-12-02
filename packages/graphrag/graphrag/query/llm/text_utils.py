@@ -51,7 +51,7 @@ def try_parse_json_object(input: str, verbose: bool = True) -> tuple[str, dict]:
         result = json.loads(input)
     except json.JSONDecodeError:
         if verbose:
-            logger.warning("Error decoding faulty json, attempting repair. raw=%r", input)
+            logger.warning("Error decoding faulty json, attempting repair")
 
     if result:
         return input, result

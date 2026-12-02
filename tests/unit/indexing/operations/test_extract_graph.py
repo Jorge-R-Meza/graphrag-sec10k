@@ -10,12 +10,10 @@ target has no corresponding entity.
 """
 
 import pandas as pd
-from graphrag.index.operations.extract_graph.extract_graph import (
-    _merge_entities,
-    _merge_relationships,
-)
 from graphrag.index.operations.extract_graph.utils import (
     filter_orphan_relationships,
+    merge_entities,
+    merge_relationships,
 )
 
 
@@ -58,7 +56,7 @@ class TestMergeEntities:
         """Entities with the same title+type merge into one row."""
         df1 = pd.DataFrame([_entity_row("A", "PERSON")])
         df2 = pd.DataFrame([_entity_row("A", "PERSON", source_id="tu2")])
-        merged = _merge_entities([df1, df2])
+        merged = merge_entities([df1, df2])
 
         assert len(merged) == 1
         assert merged.iloc[0]["title"] == "A"
@@ -70,14 +68,14 @@ class TestMergeEntities:
             _entity_row("A", "PERSON"),
             _entity_row("A", "ORG"),
         ])
-        merged = _merge_entities([df])
+        merged = merge_entities([df])
 
         assert len(merged) == 2
 
     def test_empty_input(self):
         """Empty entity list should produce an empty DataFrame."""
         df = pd.DataFrame(columns=["title", "type", "description", "source_id"])
-        merged = _merge_entities([df])
+        merged = merge_entities([df])
 
         assert len(merged) == 0
 
@@ -89,7 +87,7 @@ class TestMergeRelationships:
         """Relationships with same source+target merge and sum weight."""
         df1 = pd.DataFrame([_relationship_row("A", "B", weight=2.0)])
         df2 = pd.DataFrame([_relationship_row("A", "B", weight=3.0)])
-        merged = _merge_relationships([df1, df2])
+        merged = merge_relationships([df1, df2])
 
         assert len(merged) == 1
         assert merged.iloc[0]["weight"] == 5.0
@@ -100,7 +98,7 @@ class TestMergeRelationships:
             _relationship_row("A", "B"),
             _relationship_row("B", "C"),
         ])
-        merged = _merge_relationships([df])
+        merged = merge_relationships([df])
 
         assert len(merged) == 2
 
@@ -109,7 +107,7 @@ class TestMergeRelationships:
         df = pd.DataFrame(
             columns=["source", "target", "weight", "description", "source_id"]
         )
-        merged = _merge_relationships([df])
+        merged = merge_relationships([df])
 
         assert len(merged) == 0
 
@@ -129,13 +127,13 @@ class TestFilterOrphanRelationships:
             _entity_row("B"),
             _entity_row("C"),
         ])
-        merged_entities = _merge_entities([entities])
+        merged_entities = merge_entities([entities])
 
         relationships = pd.DataFrame([
             _relationship_row("A", "B"),
             _relationship_row("B", "C"),
         ])
-        merged_rels = _merge_relationships([relationships])
+        merged_rels = merge_relationships([relationships])
 
         filtered = filter_orphan_relationships(merged_rels, merged_entities)
 
@@ -144,12 +142,12 @@ class TestFilterOrphanRelationships:
     def test_removes_relationship_with_missing_source(self):
         """Relationship whose source has no entity entry is dropped."""
         entities = pd.DataFrame([_entity_row("B")])
-        merged_entities = _merge_entities([entities])
+        merged_entities = merge_entities([entities])
 
         relationships = pd.DataFrame([
             _relationship_row("PHANTOM", "B"),
         ])
-        merged_rels = _merge_relationships([relationships])
+        merged_rels = merge_relationships([relationships])
 
         filtered = filter_orphan_relationships(merged_rels, merged_entities)
 
@@ -158,12 +156,12 @@ class TestFilterOrphanRelationships:
     def test_removes_relationship_with_missing_target(self):
         """Relationship whose target has no entity entry is dropped."""
         entities = pd.DataFrame([_entity_row("A")])
-        merged_entities = _merge_entities([entities])
+        merged_entities = merge_entities([entities])
 
         relationships = pd.DataFrame([
             _relationship_row("A", "PHANTOM"),
         ])
-        merged_rels = _merge_relationships([relationships])
+        merged_rels = merge_relationships([relationships])
 
         filtered = filter_orphan_relationships(merged_rels, merged_entities)
 
@@ -172,12 +170,12 @@ class TestFilterOrphanRelationships:
     def test_removes_relationship_with_both_missing(self):
         """Relationship where both endpoints are missing is dropped."""
         entities = pd.DataFrame([_entity_row("A")])
-        merged_entities = _merge_entities([entities])
+        merged_entities = merge_entities([entities])
 
         relationships = pd.DataFrame([
             _relationship_row("GHOST_1", "GHOST_2"),
         ])
-        merged_rels = _merge_relationships([relationships])
+        merged_rels = merge_relationships([relationships])
 
         filtered = filter_orphan_relationships(merged_rels, merged_entities)
 
@@ -189,7 +187,7 @@ class TestFilterOrphanRelationships:
             _entity_row("A"),
             _entity_row("B"),
         ])
-        merged_entities = _merge_entities([entities])
+        merged_entities = merge_entities([entities])
 
         relationships = pd.DataFrame([
             _relationship_row("A", "B"),
@@ -197,7 +195,7 @@ class TestFilterOrphanRelationships:
             _relationship_row("PHANTOM", "B"),
             _relationship_row("GHOST_1", "GHOST_2"),
         ])
-        merged_rels = _merge_relationships([relationships])
+        merged_rels = merge_relationships([relationships])
 
         filtered = filter_orphan_relationships(merged_rels, merged_entities)
 
@@ -208,12 +206,12 @@ class TestFilterOrphanRelationships:
     def test_empty_entities_drops_all_relationships(self):
         """If there are no entities, all relationships are orphaned."""
         entities = pd.DataFrame(columns=["title", "type", "description", "source_id"])
-        merged_entities = _merge_entities([entities])
+        merged_entities = merge_entities([entities])
 
         relationships = pd.DataFrame([
             _relationship_row("A", "B"),
         ])
-        merged_rels = _merge_relationships([relationships])
+        merged_rels = merge_relationships([relationships])
 
         filtered = filter_orphan_relationships(merged_rels, merged_entities)
 
@@ -222,12 +220,12 @@ class TestFilterOrphanRelationships:
     def test_empty_relationships_returns_empty(self):
         """If there are no relationships, result is empty DataFrame."""
         entities = pd.DataFrame([_entity_row("A")])
-        merged_entities = _merge_entities([entities])
+        merged_entities = merge_entities([entities])
 
         relationships = pd.DataFrame(
             columns=["source", "target", "weight", "description", "source_id"]
         )
-        merged_rels = _merge_relationships([relationships])
+        merged_rels = merge_relationships([relationships])
 
         filtered = filter_orphan_relationships(merged_rels, merged_entities)
 
@@ -239,12 +237,12 @@ class TestFilterOrphanRelationships:
             _entity_row("A"),
             _entity_row("B"),
         ])
-        merged_entities = _merge_entities([entities])
+        merged_entities = merge_entities([entities])
 
         relationships = pd.DataFrame([
             _relationship_row("A", "B", weight=5.0, description="linked"),
         ])
-        merged_rels = _merge_relationships([relationships])
+        merged_rels = merge_relationships([relationships])
 
         filtered = filter_orphan_relationships(merged_rels, merged_entities)
 
@@ -272,8 +270,8 @@ class TestFilterOrphanRelationships:
             df2[["source", "target", "weight", "description", "source_id"]],
         ]
 
-        merged_entities = _merge_entities(entity_dfs)
-        merged_rels = _merge_relationships(rel_dfs)
+        merged_entities = merge_entities(entity_dfs)
+        merged_rels = merge_relationships(rel_dfs)
 
         filtered = filter_orphan_relationships(merged_rels, merged_entities)
 
@@ -286,7 +284,7 @@ class TestFilterOrphanRelationships:
             _entity_row("B"),
             _entity_row("C"),
         ])
-        merged_entities = _merge_entities([entities])
+        merged_entities = merge_entities([entities])
 
         relationships = pd.DataFrame([
             _relationship_row("PHANTOM", "B"),
@@ -294,7 +292,7 @@ class TestFilterOrphanRelationships:
             _relationship_row("A", "PHANTOM"),
             _relationship_row("B", "C"),
         ])
-        merged_rels = _merge_relationships([relationships])
+        merged_rels = merge_relationships([relationships])
 
         filtered = filter_orphan_relationships(merged_rels, merged_entities)
 

@@ -1,0 +1,4 @@
+{
+  "type": "minor",
+  "description": "Port extraction features: vocabulary-anchored reverse parser, filer-alias self-reference renaming with DOCUMENT IDENTITY preamble, temperature-0 pass-skip guard, scoped_facts label patterns, document_scoped_communities group patterns"
+}

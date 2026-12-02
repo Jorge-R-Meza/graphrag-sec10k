@@ -44,17 +44,8 @@ def read_indexer_text_units(final_text_units: pd.DataFrame) -> list[TextUnit]:
 
 def read_indexer_covariates(final_covariates: pd.DataFrame) -> list[Covariate]:
     """Read in the Claims from the raw indexing outputs."""
-    covariate_df = final_covariates.copy()
-
-    # Backward/forward compatibility: some pipelines emit scoped covariates
-    # without explicit id columns. Synthesize stable ids for query-time loading.
-    if "id" not in covariate_df.columns:
-        covariate_df["id"] = [f"covariate_{i}" for i in range(len(covariate_df))]
+    covariate_df = final_covariates
     covariate_df["id"] = covariate_df["id"].astype(str)
-
-    if "human_readable_id" not in covariate_df.columns:
-        covariate_df["human_readable_id"] = [str(i) for i in range(len(covariate_df))]
-
     return read_covariates(
         df=covariate_df,
         short_id_col="human_readable_id",

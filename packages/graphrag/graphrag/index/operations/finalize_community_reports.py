@@ -5,18 +5,25 @@
 
 import pandas as pd
 
-from graphrag.data_model.schemas import COMMUNITY_REPORTS_FINAL_COLUMNS
+from graphrag.data_model.schemas import COMMUNITY_REPORTS_FINAL_COLUMNS, DOCUMENT_IDS
 from graphrag.index.utils.hashing import gen_sha512_hash
 
 
 def finalize_community_reports(
     reports: pd.DataFrame,
     communities: pd.DataFrame,
+    include_document_ids: bool = False,
 ) -> pd.DataFrame:
     """All the steps to transform final community reports."""
+    merge_columns = ["community", "parent", "children", "size", "period"]
+    final_columns = COMMUNITY_REPORTS_FINAL_COLUMNS
+    if include_document_ids:
+        merge_columns = [*merge_columns, DOCUMENT_IDS]
+        final_columns = [*COMMUNITY_REPORTS_FINAL_COLUMNS, DOCUMENT_IDS]
+
     # Merge with communities to add shared fields
     community_reports = reports.merge(
-        communities.loc[:, ["community", "parent", "children", "size", "period"]],
+        communities.loc[:, merge_columns],
         on="community",
         how="left",
         copy=False,
@@ -30,5 +37,5 @@ def finalize_community_reports(
 
     return community_reports.loc[
         :,
-        COMMUNITY_REPORTS_FINAL_COLUMNS,
+        final_columns,
     ]

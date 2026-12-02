@@ -1,0 +1,4 @@
+{
+  "type": "patch",
+  "description": "Forward configured input encoding to markitdown so markdown files with non-ASCII characters no longer fail to load."
+}

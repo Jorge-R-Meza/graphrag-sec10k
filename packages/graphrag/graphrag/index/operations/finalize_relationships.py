@@ -3,6 +3,7 @@
 
 """Stream-finalize relationship rows into an output Table."""
 
+from collections.abc import Sequence
 from typing import Any
 from uuid import uuid4
 
@@ -14,6 +15,7 @@ from graphrag.data_model.schemas import RELATIONSHIPS_FINAL_COLUMNS
 async def finalize_relationships(
     relationships_table: Table,
     degree_map: dict[str, int],
+    extra_columns: Sequence[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Deduplicate relationships, enrich with combined degree, and write.
 
@@ -37,6 +39,7 @@ async def finalize_relationships(
     sample_rows: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
     human_readable_id = 0
+    output_columns = [*RELATIONSHIPS_FINAL_COLUMNS, *(extra_columns or [])]
 
     async for row in relationships_table:
         key = (row.get("source", ""), row.get("target", ""))
@@ -47,7 +50,7 @@ async def finalize_relationships(
         row["human_readable_id"] = human_readable_id
         row["id"] = str(uuid4())
         human_readable_id += 1
-        final = {col: row.get(col) for col in RELATIONSHIPS_FINAL_COLUMNS}
+        final = {col: row.get(col) for col in output_columns}
         await relationships_table.write(final)
         if len(sample_rows) < 5:
             sample_rows.append(final)

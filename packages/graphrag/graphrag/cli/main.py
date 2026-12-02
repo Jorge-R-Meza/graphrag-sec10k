@@ -179,12 +179,16 @@ def _index_cli(
         "--skip-validation",
         help="Skip any preflight validation. Useful when running no LLM steps.",
     ),
-    deadline: str | None = typer.Option(
+    variant: str | None = typer.Option(
         None,
-        "--deadline",
+        "--variant",
+        "-A",
         help=(
-            "Gracefully pause the run after this duration (e.g. '50m', '1h30m', '45s') "
-            "and save progress so a re-run resumes where it left off."
+            "Optional variant label (e.g. 'a', 'b'). When set, output, vector "
+            "store, and reporting paths are suffixed with '_<variant>' so "
+            "multiple indexes can coexist. The LLM cache is shared across "
+            "variants so re-indexing is cheap. Useful for A/B testing config "
+            "changes (e.g. enabling resolve_entity_aliases)."
         ),
     ),
 ) -> None:
@@ -198,7 +202,7 @@ def _index_cli(
         dry_run=dry_run,
         skip_validation=skip_validation,
         method=method,
-        deadline=deadline,
+        variant=variant,
     )
 
 

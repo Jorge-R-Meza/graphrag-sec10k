@@ -131,14 +131,6 @@ def with_middleware_pipeline(
             retrier=retrier,
         )
 
-    # Circuit breaker: fail fast once tripped; sits inside cache (cache hits
-    # still served while tripped), outside retries (sees final outcome once).
-    from graphrag_llm.middleware.with_circuit_breaker import with_circuit_breaker
-    model_fn, async_model_fn = with_circuit_breaker(
-        sync_middleware=model_fn,
-        async_middleware=async_model_fn,
-    )
-
     if cache:
         model_fn, async_model_fn = with_cache(
             sync_middleware=model_fn,

@@ -151,46 +151,16 @@ class ExtractGraphDefaults:
     completion_model_id: str = DEFAULT_COMPLETION_MODEL_ID
     model_instance_name: str = "extract_graph"
     two_phase: bool = False
+    relationship_prompt: None = None
     relationship_passes: int = 2
-    variant: str = "v5"
-    relationship_entity_budget: int | None = None
-    relationship_max_tokens: int | None = None
-    relationship_gleanings: int = 1
     inline_endpoint_classification: bool = False
     phase1_entities_only: bool = False
+    variant: str = "v5"
     pass_entity_list: bool = True
+    entity_list_max: int | None = None
+    merge_name_variants: bool = False
     filer_alias_file: str | None = None
-
-
-@dataclass
-class ScopedFactsDefaults:
-    """Default values for scoped facts extraction."""
-
-    enabled: bool = False
-    emit_claims: bool = True
-    derive_scope: bool = False
-    context_relationships: int = 5
-    label_pattern: str | None = None
-    label_replacement: str = r"\1"
-
-
-@dataclass
-class DocumentScopedCommunitiesDefaults:
-    """Default values for document-scoped community detection."""
-
-    enabled: bool = False
-    stamp_reports: bool = True
-    exclude_documents: list[str] = field(default_factory=list)
-    group_pattern: str | None = None
-    group_replacement: str = r"\1"
-
-
-@dataclass
-class ResolveEntityAliasesDefaults:
-    """Default values for entity alias resolution."""
-
-    enabled: bool = False
-    mapping_file: str | None = None
+    stateless_gleanings: bool = False
 
 
 @dataclass
@@ -353,6 +323,59 @@ class SnapshotsDefaults:
 
 
 @dataclass
+class ResolveEntityAliasesDefaults:
+    """Default values for resolving entity aliases."""
+
+    enabled: bool = False
+    mapping_file: str | None = None
+
+
+@dataclass
+class DocumentScopedCommunitiesDefaults:
+    """Default values for document-scoped community detection."""
+
+    enabled: bool = False
+    stamp_reports: bool = True
+    exclude_documents: list[str] = field(default_factory=list)
+    group_pattern: str | None = None
+    group_replacement: str = r"\1"
+
+
+@dataclass
+class CheckpointsDefaults:
+    """Default values for the pickle-checkpoint recovery layer."""
+
+    enabled: bool = True
+    dir: str | None = None
+
+
+@dataclass
+class ScopedFactsDefaults:
+    """Default values for scope-aware fact handling at the entity merge."""
+
+    enabled: bool = False
+    emit_claims: bool = True
+    derive_scope: bool = False
+    context_relationships: int = 5
+    label_pattern: str | None = None
+    label_replacement: str = r"\1"
+
+
+@dataclass
+class ResolveEntityAnalogsDefaults:
+    """Default values for learned cross-document entity resolution."""
+
+    enabled: bool = False
+    auto_merge_exact: bool = True
+    similarity_threshold: float = 0.83
+    top_k_candidates: int = 5
+    cross_document_only: bool = True
+    same_type_only: bool = True
+    max_adjudication_pairs: int = 400
+    max_cluster_size: int = 4
+
+
+@dataclass
 class SummarizeDescriptionsDefaults:
     """Default values for summarizing descriptions."""
 
@@ -411,20 +434,24 @@ class GraphRagConfigDefaults:
     )
     extract_claims: ExtractClaimsDefaults = field(default_factory=ExtractClaimsDefaults)
     prune_graph: PruneGraphDefaults = field(default_factory=PruneGraphDefaults)
+    resolve_entity_aliases: ResolveEntityAliasesDefaults = field(
+        default_factory=ResolveEntityAliasesDefaults
+    )
     cluster_graph: ClusterGraphDefaults = field(default_factory=ClusterGraphDefaults)
+    document_scoped_communities: DocumentScopedCommunitiesDefaults = field(
+        default_factory=DocumentScopedCommunitiesDefaults
+    )
+    scoped_facts: ScopedFactsDefaults = field(default_factory=ScopedFactsDefaults)
+    checkpoints: CheckpointsDefaults = field(default_factory=CheckpointsDefaults)
+    resolve_entity_analogs: ResolveEntityAnalogsDefaults = field(
+        default_factory=ResolveEntityAnalogsDefaults
+    )
     local_search: LocalSearchDefaults = field(default_factory=LocalSearchDefaults)
     global_search: GlobalSearchDefaults = field(default_factory=GlobalSearchDefaults)
     drift_search: DriftSearchDefaults = field(default_factory=DriftSearchDefaults)
     basic_search: BasicSearchDefaults = field(default_factory=BasicSearchDefaults)
     vector_store: VectorStoreDefaults = field(
         default_factory=lambda: VectorStoreDefaults()
-    )
-    scoped_facts: ScopedFactsDefaults = field(default_factory=ScopedFactsDefaults)
-    document_scoped_communities: DocumentScopedCommunitiesDefaults = field(
-        default_factory=DocumentScopedCommunitiesDefaults
-    )
-    resolve_entity_aliases: ResolveEntityAliasesDefaults = field(
-        default_factory=ResolveEntityAliasesDefaults
     )
     workflows: None = None
 

@@ -108,4 +108,12 @@ class ModelConfig(BaseModel):
         """Validate model configuration after initialization."""
         if self.type == LLMProviderType.LiteLLM:
             self._validate_lite_llm_config()
+        if self.type == LLMProviderType.SentenceTransformers:
+            self._validate_sentence_transformers_config()
         return self
+
+    def _validate_sentence_transformers_config(self) -> None:
+        """Validate sentence-transformers specific configuration."""
+        if not self.model:
+            msg = "model must be specified for the sentence_transformers provider (e.g. 'BAAI/bge-m3')."
+            raise ValueError(msg)

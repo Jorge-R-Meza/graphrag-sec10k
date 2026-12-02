@@ -6,9 +6,9 @@
 import logging
 from typing import TYPE_CHECKING
 
+import numpy as np
 import pandas as pd
 from graphrag_llm.completion import create_completion
-from graphrag_llm.circuit_breaker import PipelineHalted
 from graphrag_llm.tokenizer import Tokenizer
 
 import graphrag.data_model.schemas as schemas
@@ -32,7 +32,6 @@ from graphrag.index.operations.summarize_communities.summarize_communities impor
 )
 from graphrag.index.typing.context import PipelineRunContext
 from graphrag.index.typing.workflow import WorkflowFunctionOutput
-from graphrag.index.utils.derive_from_rows import PipelineHaltedError
 
 if TYPE_CHECKING:
     from graphrag_llm.completion import LLMCompletion
@@ -55,9 +54,7 @@ async def run_workflow(
     claims_enabled = config.extract_claims.enabled or (
         config.scoped_facts.enabled and config.scoped_facts.emit_claims
     )
-    if claims_enabled and await context.output_table_provider.has(
-        "covariates"
-    ):
+    if claims_enabled and await context.output_table_provider.has("covariates"):
         claims = await reader.covariates()
 
     model_config = config.get_completion_model_config(
@@ -73,37 +70,33 @@ async def run_workflow(
 
     tokenizer = model.tokenizer
 
-    try:
-        output = await create_community_reports(
-            relationships=relationships,
-            entities=entities,
-            communities=communities,
-            claims_input=claims,
-            callbacks=context.callbacks,
-            model=model,
-            tokenizer=tokenizer,
-            prompt=prompts.graph_prompt,
-            max_input_length=config.community_reports.max_input_length,
-            max_report_length=config.community_reports.max_length,
-            num_threads=config.concurrent_requests,
-            async_type=config.async_mode,
-        )
-    except (PipelineHaltedError, PipelineHalted) as e:
-        reason = e.reason if isinstance(e, PipelineHalted) else e.reason
-        done = getattr(e, "done", 0)
-        total = getattr(e, "total", 0)
-        logger.warning(
-            "Workflow create_community_reports paused: %s (%d/%d items this batch). "
-            "Re-run 'graphrag index' to resume.",
-            reason, done, total,
-        )
-        context.state["paused"] = {
-            "workflow": "create_community_reports",
-            "reason": reason,
-            "done": done,
-            "total": total,
-        }
-        return WorkflowFunctionOutput(result=None, stop=True)
+    doc_scoped = config.document_scoped_communities
+    stamp_reports = (
+        doc_scoped.enabled
+        and doc_scoped.stamp_reports
+        and schemas.DOCUMENT_IDS in communities.columns
+    )
+    community_doc_labels: dict[int, str] | None = None
+    if stamp_reports:
+        documents = await reader.documents()
+        community_doc_labels = _build_community_doc_labels(communities, documents)
+
+    output = await create_community_reports(
+        relationships=relationships,
+        entities=entities,
+        communities=communities,
+        claims_input=claims,
+        callbacks=context.callbacks,
+        model=model,
+        tokenizer=tokenizer,
+        prompt=prompts.graph_prompt,
+        max_input_length=config.community_reports.max_input_length,
+        max_report_length=config.community_reports.max_length,
+        num_threads=config.concurrent_requests,
+        async_type=config.async_mode,
+        community_doc_labels=community_doc_labels,
+        include_document_ids=stamp_reports,
+    )
 
     await context.output_table_provider.write_dataframe("community_reports", output)
 
@@ -124,6 +117,8 @@ async def create_community_reports(
     max_report_length: int,
     num_threads: int,
     async_type: AsyncType,
+    community_doc_labels: dict[int, str] | None = None,
+    include_document_ids: bool = False,
 ) -> pd.DataFrame:
     """All the steps to transform community reports."""
     nodes = explode_communities(communities, entities)
@@ -157,9 +152,31 @@ async def create_community_reports(
         max_report_length=max_report_length,
         num_threads=num_threads,
         async_type=async_type,
+        community_doc_labels=community_doc_labels,
     )
 
-    return finalize_community_reports(community_reports, communities)
+    return finalize_community_reports(
+        community_reports, communities, include_document_ids=include_document_ids
+    )
+
+
+def _build_community_doc_labels(
+    communities: pd.DataFrame,
+    documents: pd.DataFrame,
+) -> dict[int, str]:
+    """Map each community id to the title(s) of its source document(s)."""
+    doc_titles = dict(zip(documents["id"], documents["title"], strict=True))
+    labels: dict[int, str] = {}
+    for _, row in communities.iterrows():
+        doc_ids = row[schemas.DOCUMENT_IDS]
+        if isinstance(doc_ids, np.ndarray):
+            doc_ids = doc_ids.tolist()
+        if not isinstance(doc_ids, list) or not doc_ids:
+            continue
+        labels[int(row[schemas.COMMUNITY_ID])] = ", ".join(
+            str(doc_titles.get(doc_id, doc_id)) for doc_id in doc_ids
+        )
+    return labels
 
 
 def _prep_nodes(input: pd.DataFrame) -> pd.DataFrame:

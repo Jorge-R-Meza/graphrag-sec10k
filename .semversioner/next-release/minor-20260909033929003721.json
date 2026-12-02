@@ -1,0 +1,4 @@
+{
+  "type": "minor",
+  "description": "extract_graph: entity_list_max \u2014 cap the phase-2 salience list per chunk (titles present in the chunk plus top-frequency fill); the full document-wide list overflows the model context window on large corpora"
+}

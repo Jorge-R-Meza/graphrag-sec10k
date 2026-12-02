@@ -9,7 +9,6 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from graphrag_llm.embedding import create_embedding
-from graphrag_llm.circuit_breaker import PipelineHalted
 from graphrag_storage.tables.table import RowTransformer
 from graphrag_vectors import create_vector_store
 
@@ -27,7 +26,6 @@ from graphrag.data_model.row_transformers import (
 from graphrag.index.operations.embed_text.embed_text import embed_text
 from graphrag.index.typing.context import PipelineRunContext
 from graphrag.index.typing.workflow import WorkflowFunctionOutput
-from graphrag.index.utils.derive_from_rows import PipelineHaltedError
 
 if TYPE_CHECKING:
     from graphrag_llm.embedding import LLMEmbedding
@@ -88,30 +86,13 @@ async def run_workflow(
     )
     tokenizer = model.tokenizer
 
-    try:
-        await generate_text_embeddings(
-            config=config,
-            table_provider=context.output_table_provider,
-            callbacks=context.callbacks,
-            model=model,
-            tokenizer=tokenizer,
-        )
-    except (PipelineHaltedError, PipelineHalted) as e:
-        reason = e.reason if isinstance(e, PipelineHalted) else e.reason
-        done = getattr(e, "done", 0)
-        total = getattr(e, "total", 0)
-        logger.warning(
-            "Workflow generate_text_embeddings paused: %s (%d/%d items this batch). "
-            "Re-run 'graphrag index' to resume.",
-            reason, done, total,
-        )
-        context.state["paused"] = {
-            "workflow": "generate_text_embeddings",
-            "reason": reason,
-            "done": done,
-            "total": total,
-        }
-        return WorkflowFunctionOutput(result=None, stop=True)
+    await generate_text_embeddings(
+        config=config,
+        table_provider=context.output_table_provider,
+        callbacks=context.callbacks,
+        model=model,
+        tokenizer=tokenizer,
+    )
 
     logger.info("Workflow completed: generate_text_embeddings")
     return WorkflowFunctionOutput(result=None)

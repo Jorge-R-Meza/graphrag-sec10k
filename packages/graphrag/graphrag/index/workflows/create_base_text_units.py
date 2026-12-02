@@ -4,7 +4,8 @@
 """A module containing run_workflow method definition."""
 
 import logging
-from typing import Any
+import random
+from typing import Any, Literal
 
 from graphrag_chunking.chunker import Chunker
 from graphrag_chunking.chunker_factory import create_chunker
@@ -47,6 +48,10 @@ async def run_workflow(
             tokenizer=tokenizer,
             chunker=chunker,
             prepend_metadata=config.chunking.prepend_metadata,
+            max_chunks_per_document=config.chunking.max_chunks_per_document,
+            max_total_chunks=config.chunking.max_total_chunks,
+            chunk_selection=config.chunking.chunk_selection,
+            chunk_sample_seed=config.chunking.chunk_sample_seed,
         )
 
     logger.info("Workflow completed: create_base_text_units")
@@ -61,11 +66,22 @@ async def create_base_text_units(
     tokenizer: Tokenizer,
     chunker: Chunker,
     prepend_metadata: list[str] | None = None,
+    max_chunks_per_document: int | None = None,
+    max_total_chunks: int | None = None,
+    chunk_selection: Literal["first", "random"] = "first",
+    chunk_sample_seed: int = 42,
 ) -> list[dict[str, Any]]:
     """Transform documents into chunked text units via streaming read/write.
 
     Reads documents row-by-row from an async iterable and writes text units
     directly to the output table, avoiding loading all data into memory.
+
+    With ``max_chunks_per_document`` and/or ``max_total_chunks`` set, only a
+    subset of each document's chunks is written — the document prefix
+    (``chunk_selection="first"``) or a seeded random sample kept in document
+    order (``"random"``). The cut happens BEFORE hashing, so the kept chunks
+    carry the same content-hash ids as in a full build. The total cap is
+    consumed in document order.
 
     Args
     ----
@@ -84,8 +100,24 @@ async def create_base_text_units(
         prepend_metadata: list[str] | None
             Optional list of metadata fields to prepend to
             each chunk.
+        max_chunks_per_document: int | None
+            Keep at most this many chunks per document.
+        max_total_chunks: int | None
+            Keep at most this many chunks overall.
+        chunk_selection: "first" | "random"
+            Which chunks to keep when a limit applies.
+        chunk_sample_seed: int
+            Seed for the random selection.
     """
     tick = progress_ticker(callbacks.progress, total_rows)
+    limited = max_chunks_per_document is not None or max_total_chunks is not None
+    rng = (
+        random.Random(chunk_sample_seed)  # noqa: S311
+        if limited and chunk_selection == "random"
+        else None
+    )
+    total_written = 0
+    total_seen = 0
 
     logger.info(
         "Starting chunking process for %d documents",
@@ -97,10 +129,22 @@ async def create_base_text_units(
     sample_size = 5
 
     async for doc in documents_table:
-        chunks = chunk_document(doc, chunker, prepend_metadata)
+        chunks = [
+            c for c in chunk_document(doc, chunker, prepend_metadata) if c is not None
+        ]
+        total_seen += len(chunks)
+        if limited:
+            remaining = (
+                None
+                if max_total_chunks is None
+                else max(0, max_total_chunks - total_written)
+            )
+            keep = select_chunk_indices(
+                len(chunks), max_chunks_per_document, remaining, chunk_selection, rng
+            )
+            chunks = [chunks[i] for i in keep]
         for chunk_text in chunks:
-            if chunk_text is None:
-                continue
+            total_written += 1
             row = {
                 "id": "",
                 "document_id": doc["id"],
@@ -121,7 +165,46 @@ async def create_base_text_units(
             total_rows,
         )
 
+    if limited:
+        logger.info(
+            "chunk limits (%s selection): kept %d of %d chunks "
+            "(max_chunks_per_document=%s, max_total_chunks=%s, seed=%s)",
+            chunk_selection,
+            total_written,
+            total_seen,
+            max_chunks_per_document,
+            max_total_chunks,
+            chunk_sample_seed if chunk_selection == "random" else "n/a",
+        )
     return sample_rows
+
+
+def select_chunk_indices(
+    n_chunks: int,
+    max_per_document: int | None,
+    remaining_total: int | None,
+    selection: Literal["first", "random"],
+    rng: random.Random | None,
+) -> list[int]:
+    """Choose the indices of the chunks to keep for one document, in document order.
+
+    ``k`` is the document's chunk count capped by the per-document limit and by
+    what is left of the total budget. ``first`` keeps ``range(k)``; ``random``
+    draws ``k`` indices without replacement from ``rng`` and sorts them, so the
+    kept chunks still read in document order.
+    """
+    k = n_chunks
+    if max_per_document is not None:
+        k = min(k, max_per_document)
+    if remaining_total is not None:
+        k = min(k, remaining_total)
+    k = max(0, k)
+    if selection == "random":
+        if rng is None:
+            msg = "random chunk selection requires a seeded random.Random"
+            raise ValueError(msg)
+        return sorted(rng.sample(range(n_chunks), k))
+    return list(range(k))
 
 
 def chunk_document(

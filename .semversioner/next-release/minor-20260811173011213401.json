@@ -1,0 +1,4 @@
+{
+  "type": "minor",
+  "description": "Add extract_graph.stateless_gleanings: run each gleaning pass as a fresh call carrying the found-so-far entity/relationship lists instead of a chat continuation"
+}

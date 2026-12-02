@@ -3,6 +3,7 @@
 
 """Stream-finalize entity rows into an output Table."""
 
+from collections.abc import Sequence
 from typing import Any
 from uuid import uuid4
 
@@ -14,6 +15,7 @@ from graphrag.data_model.schemas import ENTITIES_FINAL_COLUMNS
 async def finalize_entities(
     entities_table: Table,
     degree_map: dict[str, int],
+    extra_columns: Sequence[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Read entity rows, enrich with degree, and write back.
 
@@ -38,6 +40,7 @@ async def finalize_entities(
     sample_rows: list[dict[str, Any]] = []
     seen_titles: set[str] = set()
     human_readable_id = 0
+    output_columns = [*ENTITIES_FINAL_COLUMNS, *(extra_columns or [])]
 
     async for row in entities_table:
         title = row.get("title")
@@ -48,7 +51,7 @@ async def finalize_entities(
         row["human_readable_id"] = human_readable_id
         row["id"] = str(uuid4())
         human_readable_id += 1
-        out = {col: row.get(col) for col in ENTITIES_FINAL_COLUMNS}
+        out = {col: row.get(col) for col in output_columns}
         await entities_table.write(out)
         if len(sample_rows) < 5:
             sample_rows.append(out)

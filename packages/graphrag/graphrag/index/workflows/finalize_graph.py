@@ -5,6 +5,7 @@
 
 import logging
 from collections import Counter
+from collections.abc import Sequence
 from typing import Any
 
 from graphrag_storage.tables.table import Table
@@ -14,6 +15,7 @@ from graphrag.data_model.row_transformers import (
     transform_entity_row,
     transform_relationship_row,
 )
+from graphrag.data_model.schemas import DOCUMENT_IDS
 from graphrag.index.operations.finalize_entities import finalize_entities
 from graphrag.index.operations.finalize_relationships import (
     finalize_relationships,
@@ -42,9 +44,11 @@ async def run_workflow(
             transformer=transform_relationship_row,
         ) as relationships_table,
     ):
+        extra_columns = [DOCUMENT_IDS] if config.scoped_facts.enabled else None
         result = await finalize_graph(
             entities_table,
             relationships_table,
+            extra_columns=extra_columns,
         )
 
     if config.snapshots.graphml:
@@ -62,6 +66,7 @@ async def run_workflow(
 async def finalize_graph(
     entities_table: Table,
     relationships_table: Table,
+    extra_columns: Sequence[str] | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     """Compute degrees and finalize entities and relationships.
 
@@ -86,8 +91,12 @@ async def finalize_graph(
     """
     degree_map = await _build_degree_map(relationships_table)
 
-    entity_samples = await finalize_entities(entities_table, degree_map)
-    relationship_samples = await finalize_relationships(relationships_table, degree_map)
+    entity_samples = await finalize_entities(
+        entities_table, degree_map, extra_columns=extra_columns
+    )
+    relationship_samples = await finalize_relationships(
+        relationships_table, degree_map, extra_columns=extra_columns
+    )
 
     return {
         "entities": entity_samples,

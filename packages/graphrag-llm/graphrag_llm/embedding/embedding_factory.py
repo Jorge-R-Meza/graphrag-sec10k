@@ -101,23 +101,15 @@ def create_embedding(
                     embedding_type=LLMProviderType.MockLLM,
                     embedding_initializer=MockLLMEmbedding,
                 )
-            case "local_embeddings":
-                from graphrag_llm.embedding.local_embedding import (
-                    LocalFastEmbedEmbedding,
-                )
-
-                register_embedding(
-                    embedding_type="local_embeddings",
-                    embedding_initializer=LocalFastEmbedEmbedding,
-                )
-            case "sentence-transformers":
-                from graphrag_llm.embedding.st_embedding import (
+            case LLMProviderType.SentenceTransformers:
+                from graphrag_llm.embedding.sentence_transformers_embedding import (
                     SentenceTransformersEmbedding,
                 )
 
                 register_embedding(
-                    embedding_type="sentence-transformers",
+                    embedding_type=LLMProviderType.SentenceTransformers,
                     embedding_initializer=SentenceTransformersEmbedding,
+                    scope="singleton",
                 )
             case _:
                 msg = f"ModelConfig.type '{strategy}' is not registered in the CompletionFactory. Registered strategies: {', '.join(embedding_factory.keys())}"

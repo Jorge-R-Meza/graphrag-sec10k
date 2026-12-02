@@ -1,0 +1,4 @@
+{
+  "type": "patch",
+  "description": "Strip leaked extraction control tokens and reject cross-document mis-scoped or hallucinated-acronym-expansion claims in scoped-facts merge summarization"
+}

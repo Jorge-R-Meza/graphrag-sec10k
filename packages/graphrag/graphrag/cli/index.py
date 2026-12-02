@@ -7,7 +7,6 @@ import asyncio
 import logging
 import re
 import sys
-import threading
 import warnings
 from pathlib import Path
 
@@ -17,8 +16,11 @@ import graphrag.api as api
 from graphrag.callbacks.console_workflow_callbacks import ConsoleWorkflowCallbacks
 from graphrag.config.enums import IndexingMethod
 from graphrag.config.load_config import load_config
+from graphrag.config.models.graph_rag_config import GraphRagConfig
 from graphrag.index.validate_config import validate_config_names
 from graphrag.utils.cli import redact
+
+_VARIANT_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 
 # Ignore warnings from numba
 warnings.filterwarnings("ignore", message=".*NumbaDeprecationWarning.*")
@@ -32,15 +34,8 @@ def _register_signal_handlers():
     def handle_signal(signum, _):
         # Handle the signal here
         logger.debug(f"Received signal {signum}, exiting...")  # noqa: G004
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            return
-        # task.cancel() must be called from the event loop thread; use
-        # call_soon_threadsafe so the cancellation is scheduled safely from
-        # this OS-signal-handler context (which runs outside the loop thread).
-        for task in asyncio.all_tasks(loop):
-            loop.call_soon_threadsafe(task.cancel)
+        for task in asyncio.all_tasks():
+            task.cancel()
         logger.debug("All tasks cancelled. Exiting...")
 
     # Register signal handlers for SIGINT and SIGHUP
@@ -57,10 +52,19 @@ def index_cli(
     cache: bool,
     dry_run: bool,
     skip_validation: bool,
-    deadline: str | None = None,
+    variant: str | None = None,
 ):
     """Run the pipeline with the given config."""
     config = load_config(root_dir=root_dir)
+    if variant:
+        apply_variant_suffix(config, variant)
+        logger.info(
+            "Indexing variant '%s': output=%s db_uri=%s reporting=%s",
+            variant,
+            config.output_storage.base_dir,
+            config.vector_store.db_uri,
+            config.reporting.base_dir,
+        )
     _run_index(
         config=config,
         method=method,
@@ -69,8 +73,45 @@ def index_cli(
         cache=cache,
         dry_run=dry_run,
         skip_validation=skip_validation,
-        deadline=deadline,
     )
+
+
+def apply_variant_suffix(config: GraphRagConfig, variant: str) -> None:
+    """Suffix output, vector store, and reporting paths with ``_<variant>``.
+
+    Mutates the config in place. The LLM cache and input paths are left alone
+    so multiple variants share the cache and read from the same input docs.
+
+    Raises ``ValueError`` if ``variant`` contains characters that would be
+    unsafe as a path suffix.
+    """
+    if not _VARIANT_PATTERN.match(variant):
+        msg = (
+            f"Invalid variant '{variant}': must start with an alphanumeric "
+            "character and contain only letters, digits, underscores, or "
+            "hyphens."
+        )
+        raise ValueError(msg)
+
+    suffix = f"_{variant}"
+    old_output = config.output_storage.base_dir
+
+    if old_output:
+        config.output_storage.base_dir = f"{old_output}{suffix}"
+
+    db_uri = config.vector_store.db_uri
+    if db_uri and old_output and db_uri.startswith(old_output):
+        # The new output base_dir is old_output + suffix (set above when
+        # old_output was truthy). Reconstruct it from old_output directly so
+        # type-checkers can see it's a concrete str, not Optional.
+        config.vector_store.db_uri = f"{old_output}{suffix}{db_uri[len(old_output) :]}"
+    elif db_uri:
+        # db_uri lives outside the output dir; just append the suffix to the
+        # leaf so two variants don't collide in the same lancedb folder.
+        config.vector_store.db_uri = f"{db_uri}{suffix}"
+
+    if config.reporting.base_dir and config.reporting.base_dir.strip():
+        config.reporting.base_dir = f"{config.reporting.base_dir}{suffix}"
 
 
 def update_cli(
@@ -104,7 +145,6 @@ def _run_index(
     cache,
     dry_run,
     skip_validation,
-    deadline: str | None = None,
 ):
     # Configure the root logger with the specified log level
     from graphrag.logger.standard_logging import init_loggers
@@ -133,53 +173,15 @@ def _run_index(
 
     _register_signal_handlers()
 
-    timer: threading.Timer | None = None
-    if deadline:
-        seconds = _parse_duration(deadline)
-        from graphrag_llm.circuit_breaker import get_breaker
-        timer = threading.Timer(
-            seconds,
-            lambda: get_breaker().trip(f"--deadline {deadline} reached"),
+    outputs = asyncio.run(
+        api.build_index(
+            config=config,
+            method=method,
+            is_update_run=is_update_run,
+            callbacks=[ConsoleWorkflowCallbacks(verbose=verbose)],
+            verbose=verbose,
         )
-        timer.daemon = True
-        timer.start()
-        logger.info("Deadline set: will pause after %s (%.0f seconds).", deadline, seconds)
-
-    try:
-        outputs = asyncio.run(
-            api.build_index(
-                config=config,
-                method=method,
-                is_update_run=is_update_run,
-                callbacks=[ConsoleWorkflowCallbacks(verbose=verbose)],
-                verbose=verbose,
-            )
-        )
-    finally:
-        if timer:
-            timer.cancel()
-
-    paused = next(
-        (output.state.get("paused") for output in outputs if output.state and output.state.get("paused")),
-        None,
     )
-    if paused:
-        print(
-            f"\n\u23f8  Run paused at {paused['workflow']} ({paused['done']}/{paused['total']}): "
-            f"{paused['reason']}\n"
-            "   Progress is saved. Refresh your token and re-run `graphrag index` to resume."
-        )
-        sys.exit(0)
-
     encountered_errors = any(output.error is not None for output in outputs)
+
     sys.exit(1 if encountered_errors else 0)
-
-
-def _parse_duration(spec: str) -> float:
-    """Parse a duration string like '50m', '1h30m', '45s' into total seconds."""
-    parts = re.findall(r"(\d+)\s*([hms])", spec.strip().lower())
-    if not parts:
-        msg = f"Invalid --deadline '{spec}'. Use forms like '50m', '1h30m', '45s'."
-        raise ValueError(msg)
-    mult = {"h": 3600, "m": 60, "s": 1}
-    return float(sum(int(n) * mult[u] for n, u in parts))

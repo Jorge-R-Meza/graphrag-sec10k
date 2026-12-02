@@ -16,7 +16,6 @@ from graphrag.callbacks.noop_workflow_callbacks import NoopWorkflowCallbacks
 from graphrag.callbacks.workflow_callbacks import WorkflowCallbacks
 from graphrag.config.enums import AsyncType
 from graphrag.logger.progress import progress_ticker
-from graphrag_llm.circuit_breaker import PipelineHalted, get_breaker
 
 logger = logging.getLogger(__name__)
 ItemType = TypeVar("ItemType")
@@ -30,18 +29,6 @@ class ParallelizationError(ValueError):
         if example:
             msg += f"\nExample error: {example}"
         super().__init__(msg)
-
-
-class PipelineHaltedError(Exception):
-    """Raised by derive_from_rows when the circuit breaker trips mid-batch."""
-
-    def __init__(self, done: int, total: int, reason: str) -> None:
-        super().__init__(
-            f"Pipeline paused ({reason}): {done}/{total} items completed this batch."
-        )
-        self.done = done
-        self.total = total
-        self.reason = reason
 
 
 async def derive_from_rows(
@@ -151,20 +138,12 @@ async def _derive_from_rows_base(
         callbacks.progress, num_total=len(input), description=progress_msg
     )
     errors: list[tuple[BaseException, str]] = []
-    breaker = get_breaker()
 
     async def execute(row: tuple[Any, pd.Series]) -> ItemType | None:
-        # Don't dispatch new work once the breaker has tripped.
-        if breaker.is_tripped:
-            tick(1)
-            return None
         try:
             result = transform(row[1])
             if inspect.iscoroutine(result):
                 result = await result
-        except PipelineHalted:
-            tick(1)
-            raise
         except Exception as e:  # noqa: BLE001
             errors.append((e, traceback.format_exc()))
             return None
@@ -176,12 +155,6 @@ async def _derive_from_rows_base(
     result = await gather(execute)
 
     tick.done()
-
-    # If the breaker tripped mid-batch, raise a clean pause exception instead
-    # of treating the halted items as errors.
-    if breaker.is_tripped:
-        done = sum(1 for r in result if r is not None)
-        raise PipelineHaltedError(done=done, total=len(input), reason=breaker.reason)
 
     for error, stack in errors:
         logger.error(

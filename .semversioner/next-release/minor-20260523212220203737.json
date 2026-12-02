@@ -1,0 +1,4 @@
+{
+  "type": "minor",
+  "description": "Add resolve_entity_aliases workflow to merge duplicate entities (e.g., 'Broadcom', 'Broadcom Inc.') into a canonical node via a YAML mapping."
+}

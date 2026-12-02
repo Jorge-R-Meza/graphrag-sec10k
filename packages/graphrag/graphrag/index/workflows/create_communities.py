@@ -16,7 +16,7 @@ from graphrag_storage.tables.table import Table
 
 from graphrag.config.models.graph_rag_config import GraphRagConfig
 from graphrag.data_model.data_reader import DataReader
-from graphrag.data_model.schemas import COMMUNITIES_FINAL_COLUMNS
+from graphrag.data_model.schemas import COMMUNITIES_FINAL_COLUMNS, DOCUMENT_IDS
 from graphrag.index.operations.cluster_graph import cluster_graph
 from graphrag.index.typing.context import PipelineRunContext
 from graphrag.index.typing.workflow import WorkflowFunctionOutput
@@ -37,60 +37,54 @@ async def run_workflow(
     use_lcc = config.cluster_graph.use_lcc
     seed = config.cluster_graph.seed
 
-    # Document-scoped community detection
-    node_groups: dict[str, str] | None = None
+    text_unit_to_document: dict[str, str] | None = None
     if config.document_scoped_communities.enabled:
         text_units = await reader.text_units()
-        documents = await reader.documents()
-
-        # Build doc_id -> group label (apply group_pattern if configured)
-        grp_pattern = config.document_scoped_communities.group_pattern
-        grp_replacement = config.document_scoped_communities.group_replacement
-        doc_id_to_title: dict[str, str] = dict(
-            zip(documents["id"].astype(str), documents["title"].astype(str))
+        text_unit_to_document = dict(
+            zip(text_units["id"], text_units["document_id"], strict=True)
         )
-
-        def _group_label(doc_id: str) -> str:
-            title = doc_id_to_title.get(doc_id, doc_id)
-            if grp_pattern:
-                title = re.sub(grp_pattern, grp_replacement, title)
-            return title
-
-        # Build text_unit_id -> group label mapping
-        tu_to_doc: dict[str, str] = {
-            str(tu_id): _group_label(str(doc_id))
-            for tu_id, doc_id in zip(
-                text_units["id"].astype(str),
-                text_units["document_id"].astype(str),
-            )
-        }
         exclude_patterns = config.document_scoped_communities.exclude_documents
-
-        # Collect entity text_unit_ids from the entities table
-        entity_text_units: dict[str, list[str]] = {}
-        async with context.output_table_provider.open("entities") as entities_table:
-            async for row in entities_table:
-                title = str(row.get("title", ""))
-                tus = row.get("text_unit_ids", None)
-                if tus is None:
-                    tus = []
-                if isinstance(tus, str):
-                    import json
-                    try:
-                        tus = json.loads(tus)
-                    except Exception:
-                        tus = [tus]
-                entity_text_units[title] = [str(t) for t in tus]
-
-        node_groups = _dominant_document_groups(
-            entity_text_units=entity_text_units,
-            text_unit_to_document=tu_to_doc,
-            exclude_patterns=exclude_patterns,
-        )
-        logger.info(
-            "Document-scoped communities: assigned %d/%d entities to a document group.",
-            len(node_groups), len(entity_text_units),
-        )
+        group_pattern = config.document_scoped_communities.group_pattern
+        doc_titles: dict[str, str] = {}
+        if exclude_patterns or group_pattern:
+            documents = await reader.documents()
+            doc_titles = dict(zip(documents["id"], documents["title"], strict=True))
+        if exclude_patterns:
+            excluded_ids = {
+                doc_id
+                for doc_id, title in doc_titles.items()
+                if any(re.search(p, str(title)) for p in exclude_patterns)
+            }
+            if excluded_ids:
+                logger.info(
+                    "document-scoped clustering: excluding %d document(s) from "
+                    "community formation: %s",
+                    len(excluded_ids),
+                    [doc_titles[d] for d in excluded_ids],
+                )
+                text_unit_to_document = {
+                    tu: doc
+                    for tu, doc in text_unit_to_document.items()
+                    if doc not in excluded_ids
+                }
+        if group_pattern:
+            # Partition by scope group instead of document: several documents
+            # (e.g. one company's filings across years) share a key, so
+            # communities may span them but never cross groups. Unmatched
+            # titles pass through re.sub unchanged and stay per-document.
+            replacement = config.document_scoped_communities.group_replacement
+            text_unit_to_document = {
+                tu: re.sub(group_pattern, replacement, str(doc_titles.get(doc, doc)))
+                for tu, doc in text_unit_to_document.items()
+            }
+            groups = sorted(set(text_unit_to_document.values()))
+            logger.info(
+                "document-scoped clustering: group_pattern partitioned %d "
+                "document(s) into %d scope group(s): %s",
+                len(doc_titles),
+                len(groups),
+                groups,
+            )
 
     async with (
         context.output_table_provider.open("entities") as entities_table,
@@ -103,8 +97,7 @@ async def run_workflow(
             max_cluster_size=max_cluster_size,
             use_lcc=use_lcc,
             seed=seed,
-            node_groups=node_groups,
-            stamp_document_ids=config.document_scoped_communities.enabled,
+            text_unit_to_document=text_unit_to_document,
         )
 
     logger.info("Workflow completed: create_communities")
@@ -118,8 +111,7 @@ async def create_communities(
     max_cluster_size: int,
     use_lcc: bool,
     seed: int | None = None,
-    node_groups: dict[str, str] | None = None,
-    stamp_document_ids: bool = False,
+    text_unit_to_document: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Build communities from clustered relationships and stream rows to the table.
 
@@ -138,16 +130,33 @@ async def create_communities(
             Whether to restrict to the largest connected component.
         seed: int | None
             Random seed for deterministic clustering.
-        node_groups: dict[str, str] | None
-            When set, run document-scoped clustering (Leiden per group).
-        stamp_document_ids: bool
-            When True, carry document_ids onto community rows.
+        text_unit_to_document: dict[str, str] | None
+            Text unit id -> partition key mapping. Keys are document ids by
+            default, or scope-group labels when group_pattern collapses
+            several documents into one group. Each entity is assigned to its
+            dominant key and clustering runs per key, so no community ever
+            crosses partition keys; a document_ids column (holding the keys)
+            is added to the output.
 
     Returns
     -------
         list[dict[str, Any]]
             Sample of up to 5 community rows for logging.
     """
+    title_to_entity_id: dict[str, str] = {}
+    entity_text_units: dict[str, list[str]] = {}
+    async for row in entities_table:
+        title_to_entity_id[row["title"]] = row["id"]
+        if text_unit_to_document is not None:
+            tu_ids = row.get("text_unit_ids")
+            entity_text_units[row["title"]] = list(tu_ids) if tu_ids is not None else []
+
+    node_groups: dict[str, str] | None = None
+    if text_unit_to_document is not None:
+        node_groups = _dominant_document_groups(
+            entity_text_units, text_unit_to_document
+        )
+
     clusters = cluster_graph(
         relationships,
         max_cluster_size,
@@ -156,14 +165,23 @@ async def create_communities(
         node_groups=node_groups,
     )
 
-    title_to_entity_id: dict[str, str] = {}
-    async for row in entities_table:
-        title_to_entity_id[row["title"]] = row["id"]
-
     communities = pd.DataFrame(
         clusters, columns=pd.Index(["level", "community", "parent", "title"])
     ).explode("title")
     communities["community"] = communities["community"].astype(int)
+
+    # map each community to its source documents (single-doc by construction)
+    community_documents: pd.DataFrame | None = None
+    if node_groups is not None:
+        community_documents = (
+            communities
+            .assign(document_id=communities["title"].map(node_groups))
+            .dropna(subset=["document_id"])
+            .groupby("community")["document_id"]
+            .agg(lambda docs: sorted(set(docs)))
+            .rename(DOCUMENT_IDS)
+            .reset_index()
+        )
 
     # aggregate entity ids for each community
     entity_map = communities[["community", "title"]].copy()
@@ -247,13 +265,17 @@ async def create_communities(
     final_communities["period"] = datetime.now(timezone.utc).date().isoformat()
     final_communities["size"] = final_communities.loc[:, "entity_ids"].apply(len)
 
-    # Stamp document_ids per community when document-scoped clustering is active.
-    if stamp_document_ids and node_groups is not None:
-        final_communities["document_ids"] = final_communities["entity_ids"].apply(
-            lambda eids: _build_community_doc_labels(eids, title_to_entity_id, node_groups)
+    output_columns = COMMUNITIES_FINAL_COLUMNS
+    if community_documents is not None:
+        final_communities = final_communities.merge(
+            community_documents, on="community", how="left"
         )
+        final_communities[DOCUMENT_IDS] = final_communities[DOCUMENT_IDS].apply(
+            lambda x: x if isinstance(x, list) else []
+        )
+        output_columns = [*COMMUNITIES_FINAL_COLUMNS, DOCUMENT_IDS]
 
-    output = final_communities.loc[:, COMMUNITIES_FINAL_COLUMNS]
+    output = final_communities.loc[:, output_columns]
     rows = output.to_dict("records")
     sample_rows: list[dict[str, Any]] = []
     for row in rows:
@@ -262,6 +284,37 @@ async def create_communities(
         if len(sample_rows) < 5:
             sample_rows.append(row)
     return sample_rows
+
+
+def _dominant_document_groups(
+    entity_text_units: dict[str, list[str]],
+    text_unit_to_document: dict[str, str],
+) -> dict[str, str]:
+    """Assign each entity to the source document backing most of its text units.
+
+    Ties break to the lexicographically smallest document id for determinism.
+    Entities with no resolvable document are omitted; their edges are then
+    excluded from clustering, so they join no community.
+    """
+    groups: dict[str, str] = {}
+    unresolved = 0
+    for title, text_unit_ids in entity_text_units.items():
+        counts = Counter(
+            doc
+            for tu in text_unit_ids
+            if (doc := text_unit_to_document.get(tu)) is not None
+        )
+        if not counts:
+            unresolved += 1
+            continue
+        groups[title] = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
+    if unresolved:
+        logger.warning(
+            "document-scoped clustering: %d entities have no resolvable source "
+            "document and will not join any community",
+            unresolved,
+        )
+    return groups
 
 
 def _sanitize_row(row: dict[str, Any]) -> dict[str, Any]:
@@ -277,61 +330,3 @@ def _sanitize_row(row: dict[str, Any]) -> dict[str, Any]:
         else:
             sanitized[key] = value
     return sanitized
-
-
-def _dominant_document_groups(
-    entity_text_units: dict[str, list[str]],
-    text_unit_to_document: dict[str, str],
-    exclude_patterns: list[str] | None = None,
-) -> dict[str, str]:
-    """Assign each entity to its dominant source document (most text units).
-
-    Entities tied in text-unit count are assigned alphabetically by document
-    title. Entities that only appear in excluded documents are dropped (they
-    will not join any community).
-
-    Parameters
-    ----------
-    entity_text_units : dict[str, list[str]]
-        Mapping of entity_title -> list of text_unit_ids.
-    text_unit_to_document : dict[str, str]
-        Mapping of text_unit_id -> document_title.
-    exclude_patterns : list[str] | None
-        Regex patterns matched against document titles. Matching documents
-        are excluded from scoring.
-    """
-    compiled = [re.compile(p) for p in (exclude_patterns or [])]
-
-    def is_excluded(doc_title: str) -> bool:
-        return any(p.search(doc_title) for p in compiled)
-
-    groups: dict[str, str] = {}
-    for title, text_unit_ids in entity_text_units.items():
-        counts: Counter[str] = Counter()
-        for tu in text_unit_ids:
-            doc = text_unit_to_document.get(tu)
-            if doc is not None and not is_excluded(doc):
-                counts[doc] += 1
-        if not counts:
-            continue
-        # Sort by (-count, title) for deterministic tie-breaking
-        dominant = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
-        groups[title] = dominant
-    return groups
-
-
-def _build_community_doc_labels(
-    entity_ids: list,
-    title_to_entity_id: dict[str, str],
-    node_groups: dict[str, str],
-) -> list[str]:
-    """Return sorted unique document labels for all entities in a community."""
-    # entity_ids is a list of UUIDs; we need to reverse-map to titles
-    entity_id_to_title = {v: k for k, v in title_to_entity_id.items()}
-    docs: set[str] = set()
-    for eid in (entity_ids if isinstance(entity_ids, list) else list(entity_ids)):
-        title = entity_id_to_title.get(str(eid))
-        if title and title in node_groups:
-            docs.add(node_groups[title])
-    return sorted(docs)
-

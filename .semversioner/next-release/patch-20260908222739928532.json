@@ -1,0 +1,4 @@
+{
+  "type": "patch",
+  "description": "extract_graph two-phase: dedup identical entity-list bullets in the relationship-pass reference (a title typed two ways rendered twice)"
+}

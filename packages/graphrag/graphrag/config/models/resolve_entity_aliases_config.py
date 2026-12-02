@@ -1,31 +1,27 @@
 # Copyright (c) 2024 Microsoft Corporation.
 # Licensed under the MIT License
 
-"""Parameterization settings for entity alias resolution configuration."""
+"""Parameterization settings for entity alias resolution."""
 
 from pydantic import BaseModel, Field
 
+from graphrag.config.defaults import graphrag_config_defaults
+
 
 class ResolveEntityAliasesConfig(BaseModel):
-    """Configuration for deterministic entity alias resolution.
-
-    Merges alias forms into canonical entity nodes using a hand-curated
-    YAML mapping. Runs after extract_graph and before finalize_graph.
-    No LLM calls — purely deterministic text substitution.
-
-    Mapping file format:
-        - canonical: "International Business Machines"
-          aliases: ["IBM", "Big Blue"]
-    """
+    """Configuration section for merging duplicate entities into canonical nodes."""
 
     enabled: bool = Field(
-        description="Enable entity alias resolution.",
-        default=False,
+        description=(
+            "Whether to run the alias-resolution workflow. When disabled the "
+            "workflow noops even if it is included in the pipeline."
+        ),
+        default=graphrag_config_defaults.resolve_entity_aliases.enabled,
     )
     mapping_file: str | None = Field(
         description=(
-            "Path to the YAML aliases mapping file. Required when enabled=True. "
-            "Each entry has a 'canonical' name and a list of 'aliases' to merge into it."
+            "Path to a YAML file mapping alias entity titles to canonical "
+            "titles. Each entry has a 'canonical' string and an 'aliases' list."
         ),
-        default=None,
+        default=graphrag_config_defaults.resolve_entity_aliases.mapping_file,
     )

@@ -1,0 +1,4 @@
+{
+  "type": "minor",
+  "description": "Add extract_graph.merge_name_variants: fold spelling variants of one name (case, spacing, punctuation, legal suffixes) to a single representative before each cross-chunk merge, with one type per name; scoped summarization no longer checkpoints a fallback written after a failed model call"
+}

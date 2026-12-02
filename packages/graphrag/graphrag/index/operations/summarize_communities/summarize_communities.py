@@ -3,17 +3,12 @@
 
 """A module containing summarize_communities method definition."""
 
-import hashlib
 import logging
-import pickle
-import re
-import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pandas as pd
-from graphrag_llm.circuit_breaker import PipelineHalted
 from graphrag_llm.tokenizer import Tokenizer
 
 import graphrag.data_model.schemas as schemas
@@ -32,46 +27,19 @@ from graphrag.index.operations.summarize_communities.utils import (
     get_levels,
 )
 from graphrag.index.utils.derive_from_rows import derive_from_rows
+from graphrag.index.utils.pickle_checkpoints import (
+    checkpoint_dir,
+    load_checkpoint,
+    md5_hex,
+    safe_name,
+    write_checkpoint,
+)
 from graphrag.logger.progress import progress_ticker
 
 if TYPE_CHECKING:
     from graphrag_llm.completion import LLMCompletion
 
 logger = logging.getLogger(__name__)
-
-
-def _community_ckpt_dir(communities: pd.DataFrame) -> Path:
-    """Stable temp dir keyed by sorted community IDs."""
-    ids_key = "\n".join(sorted(str(i) for i in communities[schemas.COMMUNITY_ID]))
-    corpus_hash = hashlib.md5(ids_key.encode()).hexdigest()[:12]  # nosec B324
-    d = Path(tempfile.gettempdir()) / "graphrag_community_reports" / corpus_hash
-    d.mkdir(parents=True, exist_ok=True)
-    return d
-
-
-def _load_community_checkpoints(ckpt_dir: Path) -> dict:
-    """Load all previously-saved community report files into a {(community_id, level): report} dict."""
-    saved = {}
-    for f in ckpt_dir.glob("report_*.pkl"):
-        try:
-            with f.open("rb") as fh:
-                key, report = pickle.load(fh)  # nosec B301
-                saved[key] = report
-        except Exception as exc:
-            logger.warning("Could not read community checkpoint %s (%s) — skipping.", f, exc)
-    return saved
-
-
-def _save_community_checkpoint(
-    ckpt_dir: Path, community_id: int | str, level: int, report: object
-) -> None:
-    """Write a single community report to its own file."""
-    safe_id = re.sub(r"[^A-Za-z0-9_-]", "_", str(community_id))
-    f = ckpt_dir / f"report_l{level}_c{safe_id}.pkl"
-    tmp = f.with_suffix(".pkl.tmp")
-    with tmp.open("wb") as fh:
-        pickle.dump(((community_id, level), report), fh)
-    tmp.replace(f)
 
 
 async def summarize_communities(
@@ -87,22 +55,15 @@ async def summarize_communities(
     max_report_length: int,
     num_threads: int,
     async_type: AsyncType,
+    community_doc_labels: dict[int, str] | None = None,
 ):
-    """Generate community summaries."""
-    ckpt_dir = _community_ckpt_dir(communities)
-    ckpt_saved = _load_community_checkpoints(ckpt_dir)
+    """Generate community summaries.
 
-    if ckpt_saved:
-        logger.info(
-            "Community reports: checkpoint loaded — %d reports already done.",
-            len(ckpt_saved),
-        )
-    else:
-        logger.info(
-            "Community reports: checkpoints will be saved to %s", ckpt_dir,
-        )
-
-    reports: list[CommunityReport | None] = list(ckpt_saved.values())
+    When community_doc_labels is provided (community id -> source document
+    title), each community's context is prefixed with a SOURCE DOCUMENT
+    header so the generated report identifies which document it describes.
+    """
+    reports: list[CommunityReport | None] = []
     tick = progress_ticker(callbacks.progress, len(local_contexts))
     community_hierarchy = (
         communities
@@ -112,6 +73,16 @@ async def summarize_communities(
     ).dropna()
 
     levels = get_levels(nodes)
+
+    # Layer-3 recovery: each generated report is checkpointed as a pickle so a
+    # mid-stage disconnect only re-sends the communities without one. The
+    # directory is keyed by the community-id set — a re-clustering starts
+    # fresh instead of reusing reports for differently-composed communities.
+    corpus_hash = md5_hex(",".join(sorted(str(c) for c in communities["community"])))
+    ckpt_dir = checkpoint_dir("graphrag_community_reports", corpus_hash)
+
+    def _report_path(community_id, level) -> Path:
+        return ckpt_dir / f"report_l{int(level)}_c{safe_name(str(community_id))}.pkl"
 
     level_contexts = []
     for level in levels:
@@ -126,61 +97,48 @@ async def summarize_communities(
         level_contexts.append(level_context)
 
     for i, level_context in enumerate(level_contexts):
-        level = levels[i]
 
-        # Filter to communities not yet checkpointed at this level.
-        done_ids = {
-            cid for (cid, lvl) in ckpt_saved if lvl == level
-        }
-        pending_context = level_context[
-            ~level_context[schemas.COMMUNITY_ID].isin(done_ids)
-        ]
-
-        if len(pending_context) < len(level_context):
-            logger.info(
-                "Community reports level %s: %d/%d already done, %d pending.",
-                level, len(done_ids), len(level_context), len(pending_context),
+        async def run_generate(record):
+            ckpt_path = _report_path(
+                record[schemas.COMMUNITY_ID], record[schemas.COMMUNITY_LEVEL]
             )
-
-        async def run_generate(
-            record,
-            _level=level,
-            _ckpt_dir=ckpt_dir,
-            _ckpt_saved=ckpt_saved,
-        ):
+            cached = load_checkpoint(ckpt_path)
+            if cached is not None:
+                tick()
+                return cached
+            community_context = record[schemas.CONTEXT_STRING]
+            if community_doc_labels is not None:
+                label = community_doc_labels.get(int(record[schemas.COMMUNITY_ID]))
+                if label:
+                    community_context = (
+                        f"SOURCE DOCUMENT: {label}\n\n{community_context}"
+                    )
             result = await _generate_report(
                 run_extractor,
                 community_id=record[schemas.COMMUNITY_ID],
                 community_level=record[schemas.COMMUNITY_LEVEL],
-                community_context=record[schemas.CONTEXT_STRING],
+                community_context=community_context,
                 model=model,
                 extraction_prompt=prompt,
                 max_report_length=max_report_length,
             )
-            tick()
+            # A None result means the call failed or parsed to nothing — leave
+            # it un-checkpointed so a resume retries it instead of freezing
+            # the miss.
             if result is not None:
-                key = (record[schemas.COMMUNITY_ID], _level)
-                _ckpt_saved[key] = result
-                _save_community_checkpoint(
-                    _ckpt_dir, record[schemas.COMMUNITY_ID], _level, result
-                )
+                write_checkpoint(ckpt_path, result)
+            tick()
             return result
 
-        if pending_context.empty:
-            logger.info(
-                "Community reports level %s: all %d reports loaded from checkpoint.",
-                level, len(done_ids),
-            )
-        else:
-            local_reports = await derive_from_rows(
-                pending_context,
-                run_generate,
-                callbacks=NoopWorkflowCallbacks(),
-                num_threads=num_threads,
-                async_type=async_type,
-                progress_msg=f"level {level} summarize communities progress: ",
-            )
-            reports.extend([lr for lr in local_reports if lr is not None])
+        local_reports = await derive_from_rows(
+            level_context,
+            run_generate,
+            callbacks=NoopWorkflowCallbacks(),
+            num_threads=num_threads,
+            async_type=async_type,
+            progress_msg=f"level {levels[i]} summarize communities progress: ",
+        )
+        reports.extend([lr for lr in local_reports if lr is not None])
 
     return pd.DataFrame(reports)
 
@@ -244,8 +202,6 @@ async def run_extractor(
             ],
             full_content_json=report.model_dump_json(indent=4),
         )
-    except PipelineHalted:
-        raise
     except Exception:
         logger.exception("Error processing community: %s", community)
         return None

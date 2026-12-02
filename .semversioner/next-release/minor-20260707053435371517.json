@@ -1,0 +1,4 @@
+{
+  "type": "minor",
+  "description": "Add scoped_facts.derive_scope variant: the merge summarizer assigns each scoped claim's document from its cited fragments instead of the model authoring it, removing document mis-attribution from weak models while the model still supplies within-document conditions"
+}

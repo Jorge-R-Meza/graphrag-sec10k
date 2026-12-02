@@ -1,0 +1,4 @@
+{
+  "type": "minor",
+  "description": "Add --variant/-A flag to 'graphrag index' that suffixes output, vector store, and reporting paths (cache shared) for A/B testing config changes side by side."
+}

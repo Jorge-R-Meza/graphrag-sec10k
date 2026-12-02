@@ -51,6 +51,9 @@ from .prune_graph import (
 from .resolve_entity_aliases import (
     run_workflow as run_resolve_entity_aliases,
 )
+from .resolve_entity_analogs import (
+    run_workflow as run_resolve_entity_analogs,
+)
 from .update_clean_state import (
     run_workflow as run_update_clean_state,
 )
@@ -89,10 +92,11 @@ PipelineFactory.register_all({  # noqa: RUF067
     "create_final_text_units": run_create_final_text_units,
     "extract_graph_nlp": run_extract_graph_nlp,
     "extract_graph": run_extract_graph,
-    "resolve_entity_aliases": run_resolve_entity_aliases,
     "finalize_graph": run_finalize_graph,
     "generate_text_embeddings": run_generate_text_embeddings,
     "prune_graph": run_prune_graph,
+    "resolve_entity_aliases": run_resolve_entity_aliases,
+    "resolve_entity_analogs": run_resolve_entity_analogs,
     "update_final_documents": run_update_final_documents,
     "update_text_embeddings": run_update_text_embeddings,
     "update_community_reports": run_update_community_reports,

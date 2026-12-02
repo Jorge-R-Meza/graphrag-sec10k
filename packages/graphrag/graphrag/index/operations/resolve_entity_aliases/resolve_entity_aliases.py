@@ -1,274 +1,234 @@
 # Copyright (c) 2024 Microsoft Corporation.
 # Licensed under the MIT License
 
-"""Deterministic entity alias resolution via a hand-curated YAML mapping.
-
-Merges alias forms of entities into their canonical node.  No LLM calls —
-purely deterministic text substitution.
-
-Mapping file format:
-    - canonical: "International Business Machines"
-      aliases: ["IBM", "Big Blue"]
-"""
+"""Apply an alias mapping to merge duplicate entities into canonical nodes."""
 
 import logging
-from pathlib import Path
+from typing import Any
 
 import pandas as pd
-import yaml
 
 logger = logging.getLogger(__name__)
 
 
-def load_alias_mapping(mapping_file: str) -> dict[str, str]:
-    """Load a YAML alias mapping file and return alias -> canonical dict.
-
-    Parameters
-    ----------
-    mapping_file : str
-        Path to the YAML file containing alias definitions.
-
-    Returns
-    -------
-    dict[str, str]
-        Mapping of ``alias_upper -> canonical_upper`` for all alias forms.
-    """
-    path = Path(mapping_file)
-    if not path.exists():
-        msg = f"Alias mapping file not found: {mapping_file}"
-        raise FileNotFoundError(msg)
-
-    with path.open(encoding="utf-8") as f:
-        entries = yaml.safe_load(f) or []
-
-    alias_to_canonical: dict[str, str] = {}
-    for entry in entries:
-        canonical = str(entry.get("canonical", "")).strip().upper()
-        if not canonical:
-            logger.warning("Alias mapping entry has no canonical name, skipping: %s", entry)
-            continue
-        for alias in entry.get("aliases", []):
-            alias_upper = str(alias).strip().upper()
-            if alias_upper and alias_upper != canonical:
-                alias_to_canonical[alias_upper] = canonical
-                logger.debug("Alias mapping: %s -> %s", alias_upper, canonical)
-
-    logger.info("Loaded %d alias mappings from %s.", len(alias_to_canonical), mapping_file)
-    return alias_to_canonical
-
-
-def _append_aliases(description: str, aliases: list[str]) -> str:
-    """Append an 'Also known as:' suffix so aliases remain visible for retrieval."""
-    if not aliases:
-        return description
-    also_known = "Also known as: " + ", ".join(aliases)
-    base = (description or "").strip()
-    return f"{base}\n\n{also_known}" if base else also_known
-
-
-def apply_alias_mapping(
+def resolve_entity_aliases(
     entities: pd.DataFrame,
     relationships: pd.DataFrame,
     alias_to_canonical: dict[str, str],
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Merge aliased entities into their canonical forms.
+    """Collapse alias entities into their canonical entity.
 
-    Parameters
-    ----------
-    entities : pd.DataFrame
-        Entity DataFrame with columns: title, type, description,
-        text_unit_ids, frequency, document_ids (optional).
-    relationships : pd.DataFrame
-        Relationship DataFrame with columns: source, target, description,
-        weight, text_unit_ids.
-    alias_to_canonical : dict[str, str]
-        Mapping of alias_upper -> canonical_upper (both already uppercased).
+    Runs after ``extract_graph`` and before ``finalize_graph``, so it only has
+    to touch the entities and relationships frames; downstream artifacts
+    (text_units.entity_ids, communities, covariates) have not been built yet,
+    and ``finalize_graph`` reassigns entity IDs afterward.
+
+    For each canonical entity, alias rows are absorbed: ``text_unit_ids`` are
+    unioned, ``frequency`` is summed, descriptions are concatenated, and the
+    list of alias titles is appended to the description so it remains visible
+    in the local-search Entities table and in the entity description embedding.
+
+    Relationships have their ``source``/``target`` titles rewritten to the
+    canonical title; self-loops created by the rewrite are dropped; and parallel
+    edges between the same canonical pair are aggregated (weights summed,
+    ``text_unit_ids`` unioned, descriptions concatenated).
+
+    Args
+    ----
+        entities: extracted entities frame.
+        relationships: extracted relationships frame.
+        alias_to_canonical: mapping of alias title -> canonical title.
 
     Returns
     -------
-    tuple[pd.DataFrame, pd.DataFrame]
-        Merged (entities, relationships) DataFrames.
+        ``(entities, relationships)`` with the mapping applied. If the mapping
+        is empty or no entries are usable, the inputs are returned unchanged.
     """
     if not alias_to_canonical:
         return entities, relationships
 
-    # Collect all aliases that appear in the alias_to_canonical map.
-    affected_aliases = set(alias_to_canonical.keys())
+    valid = _validate_mapping(alias_to_canonical, entities)
+    if not valid:
+        return entities, relationships
 
-    entities_out = _merge_entities(entities, alias_to_canonical, affected_aliases)
-    relationships_out = _rewrite_relationships(relationships, alias_to_canonical)
+    canonical_to_aliases: dict[str, list[str]] = {}
+    for alias, canonical in valid.items():
+        canonical_to_aliases.setdefault(canonical, []).append(alias)
 
-    return entities_out, relationships_out
+    merged_entities = _merge_entities(entities, valid, canonical_to_aliases)
+    merged_relationships = _rewrite_relationships(relationships, valid)
+    return merged_entities, merged_relationships
+
+
+def _validate_mapping(
+    alias_to_canonical: dict[str, str], entities: pd.DataFrame
+) -> dict[str, str]:
+    """Drop mapping entries that reference unknown or self-referential titles."""
+    known_titles = set(entities["title"].astype(str))
+    valid: dict[str, str] = {}
+    for alias, canonical in alias_to_canonical.items():
+        if alias == canonical:
+            logger.warning("resolve_entity_aliases: skipping self-alias '%s'", alias)
+            continue
+        if canonical not in known_titles:
+            logger.warning(
+                "resolve_entity_aliases: canonical title '%s' not found in "
+                "entities; skipping alias '%s'",
+                canonical,
+                alias,
+            )
+            continue
+        if alias not in known_titles:
+            logger.warning(
+                "resolve_entity_aliases: alias title '%s' not found in "
+                "entities; nothing to merge into '%s'",
+                alias,
+                canonical,
+            )
+            continue
+        valid[alias] = canonical
+    return valid
 
 
 def _merge_entities(
     entities: pd.DataFrame,
     alias_to_canonical: dict[str, str],
-    affected_aliases: set[str],
+    canonical_to_aliases: dict[str, list[str]],
 ) -> pd.DataFrame:
-    """Merge alias entity rows into their canonical row."""
-    if entities.empty:
-        return entities
+    """Group alias rows under their canonical row and aggregate fields."""
+    original_columns = entities.columns.tolist()
+    out = entities.copy()
+    out["title"] = out["title"].astype(str)
 
-    rows = entities.copy()
-    rows["_canonical"] = rows["title"].str.upper().map(
-        lambda t: alias_to_canonical.get(t, t)
+    out["_is_alias"] = out["title"].isin(alias_to_canonical.keys())
+    out = out.sort_values(by="_is_alias", kind="stable", ignore_index=True).drop(
+        columns="_is_alias"
     )
 
-    # Collect aliases per canonical for description suffix
-    canonical_to_aliases: dict[str, list[str]] = {}
-    for alias_upper, canonical_upper in alias_to_canonical.items():
-        # Only include aliases that actually appear as entity titles
-        if (rows["title"].str.upper() == alias_upper).any():
-            canonical_to_aliases.setdefault(canonical_upper, []).append(alias_upper)
+    out["title"] = out["title"].map(lambda t: alias_to_canonical.get(t, t))
 
-    # Sort so canonical rows come first (they "win" for first-aggregated fields).
-    rows["_is_alias"] = rows["title"].str.upper().isin(affected_aliases)
-    rows = rows.sort_values("_is_alias")  # False (canonical) first
+    agg: dict[str, Any] = {}
+    if "id" in out.columns:
+        agg["id"] = "first"
+    if "human_readable_id" in out.columns:
+        agg["human_readable_id"] = "first"
+    if "type" in out.columns:
+        agg["type"] = "first"
+    if "text_unit_ids" in out.columns:
+        agg["text_unit_ids"] = _union_series
+    if "document_ids" in out.columns:
+        agg["document_ids"] = _union_series
+    if "frequency" in out.columns:
+        agg["frequency"] = "sum"
+    if "description" in out.columns:
+        agg["description"] = _join_descriptions
+    if "degree" in out.columns:
+        agg["degree"] = "first"
 
-    def _agg_list_col(col: str) -> pd.Series:
-        """Union-set-aggregate a list column."""
-        def union_lists(x):
-            merged: list = []
-            seen: set = set()
-            for item in x:
-                if isinstance(item, list):
-                    for v in item:
-                        k = str(v)
-                        if k not in seen:
-                            seen.add(k)
-                            merged.append(v)
-                else:
-                    k = str(item)
-                    if k not in seen:
-                        seen.add(k)
-                        merged.append(item)
-            return merged
-        if col in rows.columns:
-            return rows.groupby("_canonical")[col].apply(union_lists)
-        return pd.Series(dtype=object)
+    if not agg:
+        return out[original_columns]
 
-    def _first(col: str) -> pd.Series:
-        if col in rows.columns:
-            return rows.groupby("_canonical")[col].first()
-        return pd.Series(dtype=object)
+    aggregated = out.groupby("title", as_index=False, sort=False).agg(agg)
 
-    def _sum(col: str) -> pd.Series:
-        if col in rows.columns:
-            return rows.groupby("_canonical")[col].sum()
-        return pd.Series(dtype=object)
+    if "description" in aggregated.columns:
+        aggregated["description"] = aggregated.apply(
+            lambda row: _append_aliases(
+                row["description"], canonical_to_aliases.get(row["title"])
+            ),
+            axis=1,
+        )
 
-    def _join_desc(x: pd.Series) -> str:
-        parts = []
-        for item in x:
-            if isinstance(item, list):
-                parts.extend(str(v) for v in item if str(v).strip())
-            elif str(item).strip():
-                parts.append(str(item))
-        return "; ".join(dict.fromkeys(parts))
-
-    description_merged = rows.groupby("_canonical")["description"].apply(_join_desc)
-    type_first = _first("type")
-    text_unit_ids_merged = _agg_list_col("text_unit_ids")
-    document_ids_merged = _agg_list_col("document_ids") if "document_ids" in rows.columns else None
-    frequency_sum = _sum("frequency") if "frequency" in rows.columns else None
-
-    result = pd.DataFrame({
-        "title": description_merged.index,
-        "type": type_first,
-        "description": description_merged,
-    })
-
-    if frequency_sum is not None:
-        result["frequency"] = frequency_sum.values
-
-    if not text_unit_ids_merged.empty:
-        result["text_unit_ids"] = text_unit_ids_merged.values
-
-    if document_ids_merged is not None and not document_ids_merged.empty:
-        result["document_ids"] = document_ids_merged.values
-
-    # Append alias names to canonical descriptions for retrieval
-    result["description"] = result.apply(
-        lambda row: _append_aliases(
-            row["description"],
-            [a.title() for a in canonical_to_aliases.get(row["title"].upper(), [])],
-        ),
-        axis=1,
-    )
-
-    result = result.reset_index(drop=True)
-    logger.info(
-        "Alias resolution: %d entities -> %d after merging %d alias mappings.",
-        len(entities), len(result), len(alias_to_canonical),
-    )
-    return result
+    return aggregated.loc[:, [c for c in original_columns if c in aggregated.columns]]
 
 
 def _rewrite_relationships(
-    relationships: pd.DataFrame,
-    alias_to_canonical: dict[str, str],
+    relationships: pd.DataFrame, alias_to_canonical: dict[str, str]
 ) -> pd.DataFrame:
-    """Rewrite relationship endpoints, drop self-loops, re-group by (source, target)."""
+    """Rewrite source/target titles, drop self-loops, aggregate parallel edges."""
     if relationships.empty:
         return relationships
 
-    rels = relationships.copy()
-    rels["source"] = rels["source"].str.upper().map(
-        lambda t: alias_to_canonical.get(t, t)
+    original_columns = relationships.columns.tolist()
+    out = relationships.copy()
+    out["source"] = (
+        out["source"].astype(str).map(lambda t: alias_to_canonical.get(t, t))
     )
-    rels["target"] = rels["target"].str.upper().map(
-        lambda t: alias_to_canonical.get(t, t)
+    out["target"] = (
+        out["target"].astype(str).map(lambda t: alias_to_canonical.get(t, t))
     )
 
-    # Drop self-loops introduced by alias merging
-    self_loops = rels["source"] == rels["target"]
+    self_loops = out["source"] == out["target"]
     if self_loops.any():
-        logger.info("Alias resolution: dropped %d self-loop relationships.", self_loops.sum())
-    rels = rels[~self_loops].copy()
+        logger.info(
+            "resolve_entity_aliases: dropping %d self-loop edges created by merge",
+            int(self_loops.sum()),
+        )
+        out = out[~self_loops]
 
-    if rels.empty:
-        return rels
+    if out.empty:
+        return out.reset_index(drop=True)[original_columns]
 
-    # Re-group by (source, target): aggregate description and sum weight
-    def _agg_desc(x):
-        parts = []
-        for item in x:
-            if isinstance(item, list):
-                parts.extend(str(v) for v in item if str(v).strip())
-            elif str(item).strip():
-                parts.append(str(item))
-        return "; ".join(dict.fromkeys(parts))
+    agg: dict[str, Any] = {}
+    if "id" in out.columns:
+        agg["id"] = "first"
+    if "human_readable_id" in out.columns:
+        agg["human_readable_id"] = "first"
+    if "description" in out.columns:
+        agg["description"] = _join_descriptions
+    if "weight" in out.columns:
+        agg["weight"] = "sum"
+    if "text_unit_ids" in out.columns:
+        agg["text_unit_ids"] = _union_series
+    if "document_ids" in out.columns:
+        agg["document_ids"] = _union_series
+    if "combined_degree" in out.columns:
+        agg["combined_degree"] = "sum"
 
-    def _agg_tus(x):
-        merged: list = []
-        seen: set = set()
-        for item in x:
-            vals = item if isinstance(item, list) else [item]
-            for v in vals:
-                k = str(v)
-                if k not in seen:
-                    seen.add(k)
-                    merged.append(v)
-        return merged
+    if not agg:
+        return out.reset_index(drop=True)[original_columns]
 
-    agg: dict = {
-        "weight": ("weight", "sum"),
-        "description": ("description", _agg_desc),
-    }
-    if "text_unit_ids" in rels.columns:
-        agg["text_unit_ids"] = ("text_unit_ids", _agg_tus)
+    aggregated = out.groupby(["source", "target"], as_index=False, sort=False).agg(agg)
+    return aggregated.loc[:, [c for c in original_columns if c in aggregated.columns]]
 
-    # Keep first occurrence of any other columns
-    extra_cols = [c for c in rels.columns if c not in {"source", "target", "weight", "description", "text_unit_ids"}]
-    for col in extra_cols:
-        agg[col] = (col, "first")
 
-    grouped = (
-        rels
-        .groupby(["source", "target"], sort=False)
-        .agg(**agg)
-        .reset_index()
-    )
+def _append_aliases(description: object, aliases: list[str] | None) -> str:
+    """Append an 'Also known as: ...' line so aliases stay visible to the LLM and the embedder."""
+    base = str(description or "").strip()
+    if not aliases:
+        return base
+    also_known = "Also known as: " + ", ".join(aliases)
+    return f"{base}\n\n{also_known}" if base else also_known
 
-    return grouped
+
+def _join_descriptions(values: pd.Series) -> str:
+    """Concatenate non-empty descriptions with blank-line separators."""
+    parts: list[str] = []
+    seen: set[str] = set()
+    for value in values.tolist():
+        text = str(value or "").strip()
+        if text and text not in seen:
+            parts.append(text)
+            seen.add(text)
+    return "\n\n".join(parts)
+
+
+def _union_series(values: pd.Series) -> list[str]:
+    """Union list-valued cells while preserving first-seen order."""
+    seen: dict[str, None] = {}
+    for item in values.tolist():
+        if item is None:
+            continue
+        if isinstance(item, list):
+            iterable = item
+        else:
+            try:
+                iterable = list(item)
+            except TypeError:
+                continue
+        for v in iterable:
+            if v is None:
+                continue
+            key = str(v)
+            if key not in seen:
+                seen[key] = None
+    return list(seen.keys())

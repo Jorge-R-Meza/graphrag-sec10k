@@ -9,7 +9,10 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
-from graphrag_llm.retry.exceptions_to_skip import _default_exceptions_to_skip, should_skip_retry
+from graphrag_llm.retry.exceptions_to_skip import (
+    _default_exceptions_to_skip,
+    should_skip_retry,
+)
 from graphrag_llm.retry.retry import Retry
 
 if TYPE_CHECKING:

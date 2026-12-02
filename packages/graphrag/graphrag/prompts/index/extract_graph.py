@@ -23,9 +23,11 @@ For each pair of related entities, extract the following information:
  Format each relationship as ("relationship"<|><source_entity><|><target_entity><|><relationship_description><|><relationship_strength>)
  
 3. Return output in English as a single list of all the entities and relationships identified in steps 1 and 2. Use **##** as the list delimiter.
- 
+
 4. When finished, output <|COMPLETE|>
- 
+
+IMPORTANT: In the format specs above, `<entity_name>`, `<entity_type>`, etc. are placeholder markers — the angle brackets are NOT part of the value. Emit the actual values WITHOUT surrounding `<` or `>` (e.g. `ORGANIZATION`, not `<ORGANIZATION>`; `SHORT-TERM DEBT`, not `<SHORT-TERM DEBT`).
+
 ######################
 -Examples-
 ######################
@@ -125,101 +127,80 @@ Text: {input_text}
 ######################
 Output:"""
 
-CONTINUE_PROMPT = "MANY entities and relationships were missed in the last extraction. Do NOT repeat what was already extracted. Do NOT explain what you will do. Output ONLY the missing entities and relationships using the exact same format — (\"entity\"<|>NAME<|>TYPE<|>DESCRIPTION) and (\"relationship\"<|>SOURCE<|>TARGET<|>DESCRIPTION<|>STRENGTH) — separated by ##. When done, output <|COMPLETE|>.\n"
-ENTITY_CONTINUE_PROMPT = "MANY entities were missed in the last extraction. Remember to ONLY emit entities that match any of the previously extracted types, and do NOT emit relationships. Add them below using the same format:\n"
+CONTINUE_PROMPT = "MANY entities and relationships were missed in the last extraction. Remember to ONLY emit entities that match any of the previously extracted types. Add them below using the same format:\n"
 LOOP_PROMPT = "It appears some entities and relationships may have still been missed. Answer Y if there are still entities or relationships that need to be added, or N if there are none. Please answer with a single letter Y or N.\n"
 
-CLASSIFY_CHUNK_ENDPOINTS_PROMPT = """-Task-
-Some relationship endpoints extracted from the passage below have not yet been classified as entities. Classify each one that fits a valid entity type.
+# Entities-only gleaning continuation, paired with an entities-only phase-1
+# prompt in two-phase extraction. The default CONTINUE_PROMPT asks for entities
+# AND relationships, which would contradict a phase-1 prompt that forbids
+# relationship records and waste output budget on tuples phase 1 discards.
+ENTITY_CONTINUE_PROMPT = "MANY entities were missed in the last extraction. Remember to ONLY emit entities that match any of the previously extracted types, and do NOT emit relationships. Add them below using the same format:\n"
 
--Valid entity types-
-{entity_types}
+# Relationships-only gleaning continuation for the second phase of two-phase
+# extraction. The default CONTINUE_PROMPT asks for entities, which the
+# relationship pass must not emit; this keeps the extra pass on missed edges,
+# each still carrying its predicate label.
+RELATIONSHIP_CONTINUE_PROMPT = "MANY relationships were missed in the last extraction. Output ONLY relationship records — do NOT emit entity records. Reuse the known entities' EXACT names as endpoints, and begin every relationship_description with exactly one predicate label in square brackets, as before. Add the missed relationships below using the same format:\n"
 
--Unclassified endpoints (classify each that fits a valid type)-
-{endpoint_list}
+# Stateless gleaning: instead of continuing the chat with CONTINUE_PROMPT, each
+# gleaning pass is a FRESH, independent call — the original extraction prompt
+# re-sent verbatim with this addendum appended, stating that a previous pass
+# missed items and listing everything found so far (entity names and
+# relationship endpoint pairs). Every pass keeps the full instruction set and
+# examples in context and spends no window on chat history. The wording is
+# record-kind-agnostic ("items", "the format specified above") so the same
+# addendum serves combined, entities-only, and relationships-only base prompts:
+# the base prompt's own rules keep governing what may be emitted.
+STATELESS_GLEANING_ADDENDUM = """
 
--Passage they were found in-
-{input_text}
+######################
+-Previous extraction pass (INCOMPLETE)-
+This exact text was already processed once by the instructions above, and MANY items were MISSED. Everything found so far is listed below. Re-read the text and add the items that were missed, following the same format and rules specified above. Output ONLY the missed items — do NOT repeat, rename, or re-emit anything already listed below.
 
--Instructions-
-For each endpoint you can confidently classify into one of the valid types above, output:
-("entity"<|>NAME<|>TYPE<|>DESCRIPTION)
-where NAME matches the endpoint exactly (upper-case), TYPE is one of the valid types, and DESCRIPTION is a one-sentence characterization supported by the passage.
-Output ONLY endpoints you can classify. Skip any that do not fit any valid type.
-Use ## to separate entries. When done, output <|COMPLETE|>.
-
+{found_so_far}
+######################
 output:"""
 
-ENTITY_GLEANING_PROMPT = """-Task-
-Review the text below and identify any entities that were MISSED in a previous extraction pass.
-
--Valid entity types-
-{entity_types}
-
--Already extracted entities (do NOT re-extract these)-
-{extracted_entities}
-
--Text to re-examine-
-{input_text}
-
--Instructions-
-Identify ONLY entities of the valid types above that appear in the text but are NOT in the already-extracted list above.
-Do NOT repeat any entity already listed. Do NOT explain what you will do. Output ONLY new missing entities.
-Format each entity as ("entity"<|>NAME<|>TYPE<|>DESCRIPTION)
-Separate entries with ##. When done, output <|COMPLETE|>.
-
-output:"""
-
-RELATIONSHIP_EXTRACTION_PROMPT = """-Task-
-Given a text and a complete list of entities, extract ALL relationships between those entities.
-
--Entities-
-{entity_list}
-
--Text-
-{input_text}
-
--Instructions-
-For each pair of entities from the list above that are related in the text, output:
-("relationship"<|>SOURCE<|>TARGET<|>DESCRIPTION<|>STRENGTH)
-
-Strength scale:
-1-3 = entities co-occur or are tangentially related
-4-6 = stated but indirect relationship
-7-10 = direct, explicit relationship in the text
-Err on the side of including weak relationships at low strength rather than omitting them.
-
-Use ## to separate entries. When done, output <|COMPLETE|>.
-
-output:"""
-
-SECOND_PHASE_PROMPT = """-Goal-
+# Second-phase prompt for two-phase extraction. After a document-wide entity
+# list is built in pass 1, this pass re-reads each chunk with that list as
+# SALIENCE context and extracts ONLY relationships — keeping the model's whole
+# output budget on enumerating connections (combining entity + relationship
+# extraction here was found to halve the distinct relationships produced).
+# It is un-restricted: an endpoint may be a known entity OR a new one clearly
+# named in the passage; new endpoints are promoted to nodes and fed back into
+# the list on the next pass, so every chunk gets a chance to connect to them.
+SECOND_PHASE_PROMPT = """
+-Goal-
 You are given a list of KNOWN ENTITIES already identified across a document, and ONE passage from that document. Identify every relationship that THIS passage supports.
+
 -Use the known-entity list for salience-
 Some known entities appear in this passage in NON-OBVIOUS ways — a defined term, an acronym, or a descriptive phrase that does not read as a named entity on its own. Recognize them and connect them, reusing their EXACT names. For example, "the entire unfunded liability is refinanced annually and never paid down" describes an open amortization method even if it is never named — if a matching known entity exists, link it.
+
 -Steps-
 1. Identify relationships EXHAUSTIVELY. For every pair of entities this passage connects in ANY way, extract a relationship — do not restrict yourself to the few strongest links; a passage that mentions N entities usually supports many more than N relationships. For each, extract:
-  - source_entity, target_entity: prefer a known entity's EXACT name; if a clearly-named entity in this passage is NOT in the list, you may still use it as an endpoint (name it exactly as the passage does — it will be added as a new entity).
-  - relationship_description: why they are related, grounded in this passage
-  - relationship_strength: integer 1-10 (1-3 tangential/co-occurring; 4-6 stated but indirect; 7-10 direct/explicit). Report a weak link rather than omitting it.
-  Format each as ("relationship"<|>SOURCE<|>TARGET<|>DESCRIPTION<|>STRENGTH)
-  Actively look for these connection kinds, not just the explicit ones:
-  - DEFINES / DESCRIBES: an entity is defined or characterized in terms of another.
-  - COMPONENT-OF / PART-OF: an entity is a term in a formula, a subfactor of a factor, a step in a process, or a member of a category.
-  - TRIGGERS / CONSTRAINS / CAPS: an entity causes, gates, limits, or sets a condition on another.
-  - IMPROVES / WORSENS / AFFECTS: an entity raises, lowers, or otherwise influences another's value or assessment.
-  - THRESHOLD / BAND: a numeric value, band, or category maps to a score, outcome, or classification.
-  - EXAMPLE-OF / INSTANCE-OF: an entity is a specific instance or member of a general one.
-  - USES / DERIVED-FROM / REFERENCES: an entity is computed from, sourced from, or refers to another.
+   - source_entity, target_entity: prefer a known entity's EXACT name; if a clearly-named entity in this passage is NOT in the list, you may still use it as an endpoint (name it exactly as the passage does — it will be added as a new entity).
+   - relationship_description: why they are related, grounded in this passage
+   - relationship_strength: integer 1-10 (1-3 tangential/co-occurring; 4-6 stated but indirect; 7-10 direct/explicit). Report a weak link rather than omitting it.
+   Format each as ("relationship"<|>SOURCE<|>TARGET<|>DESCRIPTION<|>STRENGTH)
+   Actively look for these connection kinds, not just the explicit ones:
+   - DEFINES / DESCRIBES: an entity is defined or characterized in terms of another.
+   - COMPONENT-OF / PART-OF: an entity is a term in a formula, a subfactor of a factor, a step in a process, or a member of a category. For formula terms, preserve the term's exact role verbatim, including any operator, coefficient, or weight (e.g. "NPL enters the formula divided by 30", "service cost is weighted 50%"), not just membership.
+   - TRIGGERS / CONSTRAINS / CAPS: an entity causes, gates, limits, or sets a condition on another.
+   - IMPROVES / WORSENS / AFFECTS: an entity raises, lowers, or otherwise influences another's value or assessment.
+   - THRESHOLD / BAND: a numeric value, band, or category maps to a score, outcome, or classification.
+   - EXAMPLE-OF / INSTANCE-OF: an entity is a specific instance or member of a general one.
+   - USES / DERIVED-FROM / REFERENCES: an entity is computed from, sourced from, or refers to another.
 2. DENSITY CHECK: the entities in a passage form a connected web, not a flat list. Your relationships should OUTNUMBER the known entities that appear in this passage. If you have fewer, you have under-connected — re-read for the structural, conditional, co-occurrence, and component links you skipped, and add them at strength 3-6.
 3. Output ONLY relationships — do NOT output entity records. Use **##** as the delimiter.
 4. When finished, output <|COMPLETE|>.
+
 ######################
 -Example-
 Known entities:
 - OPEN AMORTIZATION METHOD
 - UNFUNDED PENSION LIABILITY
 - DEBT AND LIABILITIES ASSESSMENT
+
 text:
 Under this approach the entire unfunded liability is reset and refinanced each year, so it is projected to never be fully paid down. We view such approaches as weak when assessing debt and liabilities, which can worsen the pension funding discipline score.
 ------------------------
@@ -231,27 +212,102 @@ output:
 ("relationship"<|>OPEN AMORTIZATION METHOD<|>PENSION FUNDING DISCIPLINE SCORE<|>A weak (open) amortization approach can worsen the pension funding discipline score<|>6)
 <|COMPLETE|>
 ######################
+
 -Known entities (recognize and reuse these where they appear; you may also name new endpoints)-
 {entity_list}
+
 ######################
 -Text-
 text: {input_text}
-######"""
+######################
+output:"""
 
-CLASSIFY_ORPHAN_ENDPOINTS_PROMPT = """-Task-
-You are given entity names that appeared as relationship endpoints but were never classified. Use the relationship snippets shown under each name to assign each one a type and write a brief description.
 
--Valid entity types-
-{entity_types}
+# Inline (per-chunk) endpoint classification: immediately after a chunk's
+# relationship pass, any endpoint the model used that is not yet a known entity
+# is classified with the CHUNK TEXT in context — so its type and description
+# are grounded in the actual passage (like phase-1 entities) instead of being
+# paraphrased from edge snippets after the fact. Run inside the pass loop, the
+# minted entities feed the convergence check, so later relationship passes can
+# connect other chunks to them. Kept as a separate small call (passage + a few
+# names) rather than folded into the relationship prompt, so it stays within
+# tight context windows and the relationship pass keeps its single focus.
+CLASSIFY_CHUNK_ENDPOINTS_PROMPT = """
+-Goal-
+You are given a passage from a document and a list of NEW ENTITY NAMES that were just used as relationship endpoints in this passage but have not yet been described. For each name, emit one entity record describing it from THIS passage.
 
--Entities to classify (each shown with snippets that reference it)-
+-Allowed entity types-
+[{entity_types}]
+
+-Steps-
+1. For each name, emit exactly one entity record:
+   - entity_name: use the name EXACTLY as given (do not rename, rephrase, or re-case)
+   - entity_type: the single best fit from the allowed types above
+   - entity_description: what the passage says the entity IS — its attributes and role, not a restatement of the relationships it appears in
+   Format each record as ("entity"<|>NAME<|>TYPE<|>DESCRIPTION)
+2. Use **##** as the record delimiter.
+3. When finished, output <|COMPLETE|>.
+
+######################
+-Names to describe (with the relationships they appeared in, for reference)-
+{endpoint_list}
+
+######################
+-Passage-
+text: {input_text}
+######################
+output:"""
+
+
+# v4 middle path: classify "orphan" relationship endpoints — names the model
+# used in a relationship but never declared as an entity anywhere — by INFERRING
+# a type from the surrounding edge descriptions instead of hardcoding one
+# (v4 minted these with a fixed `TERMINOLOGY` type, v5 dropped them via the
+# orphan filter). Each input block is the endpoint name followed by 1-N
+# relationship-description snippets that reference it. Output is parsed by the
+# same `_process_result` parser the extractor uses for entity records, so the
+# emitted format mirrors the entity tuple verbatim.
+CLASSIFY_ORPHAN_ENDPOINTS_PROMPT = """
+-Goal-
+You are given a list of NAMES that appeared as endpoints in extracted relationships across a document, but were never declared as first-class entities. For each name, infer a type and write a short description grounded ONLY in the relationship snippets shown.
+
+-Allowed entity types-
+[{entity_types}]
+
+-Steps-
+1. For each name, emit exactly one entity record:
+   - entity_name: use the name EXACTLY as given (do not rename, rephrase, or re-case)
+   - entity_type: pick the single best fit from the allowed types above
+   - entity_description: 1-2 sentences summarizing what the snippets say about this entity
+   Format each record as ("entity"<|><entity_name><|><entity_type><|><entity_description>)
+2. Use **##** as the record delimiter.
+3. When finished, output <|COMPLETE|>.
+
+IMPORTANT:
+- In the format spec above, `<entity_name>`, `<entity_type>`, `<entity_description>` are placeholder markers — emit the actual values WITHOUT surrounding angle brackets.
+- Emit ONE record per input name. If a name truly cannot be classified into any allowed type, still pick the closest fit rather than skipping it — the alternative is the edge being dropped.
+
+######################
+-Example-
+Allowed entity types: [organization,person,geo,event]
+
+Names and snippets:
+CASHION
+  - Aurelians are en route to Cashion, the capital of Aurelia, after their release
+  - Welcoming committee gathered at Cashion airport
+
+ALHAMIA PRISON
+  - Samuel Namara was held at Alhamia Prison in Tiruzia
+######################
+output:
+("entity"<|>CASHION<|>GEO<|>Capital city of Aurelia where freed Aurelians arrived after release)
+##
+("entity"<|>ALHAMIA PRISON<|>GEO<|>Prison in Tiruzia where Samuel Namara was held)
+<|COMPLETE|>
+######################
+
+-Names and snippets to classify-
 {entity_list}
 
--Instructions-
-For each entity you can confidently classify into one of the valid types above, output:
-("entity"<|>NAME<|>TYPE<|>DESCRIPTION)
-where DESCRIPTION is a one-sentence characterization inferred from the snippets.
-Output ONLY entities you can classify. Skip any that do not fit any valid type.
-Use NAME exactly as given (upper-case). Use ## to separate entries. When done, output <|COMPLETE|>.
-
+######################
 output:"""

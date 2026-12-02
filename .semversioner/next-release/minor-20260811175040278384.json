@@ -1,0 +1,4 @@
+{
+  "type": "minor",
+  "description": "Layer-3 restart recovery: per-item pickle checkpoints in extract_graph (two-phase), summarize_communities, and summarize_descriptions \u2014 a re-run after a mid-stage disconnect restores completed chunks/reports/summaries from the temp dir instead of re-sending them (GRAPHRAG_CHECKPOINT_DIR overrides the location)"
+}

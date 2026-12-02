@@ -1,0 +1,4 @@
+{
+  "type": "minor",
+  "description": "Add scoped_facts config: derive and persist document_ids provenance on entities and relationships at the extraction merge (deterministic; preserved through finalize and alias resolution)"
+}

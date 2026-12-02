@@ -26,10 +26,12 @@ def cluster_graph(
 ) -> Communities:
     """Apply a hierarchical clustering algorithm to a relationships DataFrame.
 
-    When *node_groups* is provided (a mapping of node_title -> group_key),
-    clustering runs independently per group (document-scoped communities).
-    Cross-group edges are excluded from clustering but remain in the
-    relationships table.
+    When node_groups is provided (node title -> group label, e.g. source
+    document id), Leiden runs independently per group: edges whose endpoints
+    fall in different groups (or lack a group) are excluded, and use_lcc
+    applies within each group. Every resulting community then contains nodes
+    from exactly one group. Community ids remain globally unique across
+    groups.
     """
     if node_groups is not None:
         node_id_to_community_map, parent_mapping = _compute_grouped_leiden_communities(
@@ -73,21 +75,14 @@ def _compute_leiden_communities(
     """Return Leiden root communities and their hierarchy mapping."""
     edge_df = edges.copy()
 
-    # Normalize edge direction and deduplicate (undirected graph), summing weights
-    # for reversed pairs (A→B and B→A) rather than arbitrarily keeping one.
+    # Normalize edge direction and deduplicate (undirected graph).
+    # NX deduplicates reversed pairs keeping the last row's attributes,
+    # so we replicate that by normalizing direction then keeping last.
     lo = edge_df[["source", "target"]].min(axis=1)
     hi = edge_df[["source", "target"]].max(axis=1)
-    edge_df = edge_df.copy()
     edge_df["source"] = lo
     edge_df["target"] = hi
-    if "weight" in edge_df.columns:
-        edge_df = (
-            edge_df.groupby(["source", "target"], sort=False)
-            .agg(weight=("weight", "sum"))
-            .reset_index()
-        )
-    else:
-        edge_df.drop_duplicates(subset=["source", "target"], inplace=True)
+    edge_df.drop_duplicates(subset=["source", "target"], keep="last", inplace=True)
 
     if use_lcc:
         edge_df = stable_lcc(edge_df)
@@ -129,11 +124,7 @@ def _compute_grouped_leiden_communities(
     use_lcc: bool,
     seed: int | None = None,
 ) -> tuple[dict[int, dict[str, int]], dict[int, int]]:
-    """Run Leiden independently per node group; merge with unique cluster ids.
-
-    Cross-group edges are excluded from clustering (both endpoint nodes must
-    belong to the same group). Root parent (-1) is preserved.
-    """
+    """Run Leiden independently per node group and merge with unique ids."""
     edge_df = edges.copy()
     source_group = edge_df["source"].map(node_groups)
     target_group = edge_df["target"].map(node_groups)
@@ -142,18 +133,16 @@ def _compute_grouped_leiden_communities(
     dropped = int((~same_group).sum())
     if dropped:
         logger.info(
-            "document-scoped clustering: excluding %d cross-group edges (of %d total).",
+            "document-scoped clustering: excluding %d cross-group edges "
+            "(they remain in the relationships table for local search)",
             dropped,
-            len(edge_df),
         )
+    edge_df = edge_df[same_group]
+    edge_df = edge_df.assign(_group=source_group[same_group])
 
-    edge_df = edge_df[same_group].copy()
-    edge_df["_group"] = source_group[same_group].values
-
-    merged_results: dict[int, dict[str, int]] = {}
-    merged_hierarchy: dict[int, int] = {}
+    results: dict[int, dict[str, int]] = {}
+    hierarchy: dict[int, int] = {}
     offset = 0
-
     for group in sorted(edge_df["_group"].unique()):
         group_edges = edge_df[edge_df["_group"] == group].drop(columns=["_group"])
         group_results, group_hierarchy = _compute_leiden_communities(
@@ -164,19 +153,12 @@ def _compute_grouped_leiden_communities(
         )
         if not group_hierarchy:
             continue
-
-        max_id = max(group_hierarchy.keys())
-
         for level, node_map in group_results.items():
-            level_map = merged_results.setdefault(level, {})
+            merged = results.setdefault(level, {})
             for node, cluster in node_map.items():
-                level_map[node] = cluster + offset
-
+                merged[node] = cluster + offset
         for cluster, parent in group_hierarchy.items():
-            merged_hierarchy[cluster + offset] = (
-                parent + offset if parent != -1 else -1
-            )
+            hierarchy[cluster + offset] = parent + offset if parent != -1 else -1
+        offset += max(group_hierarchy.keys()) + 1
 
-        offset += max_id + 1
-
-    return merged_results, merged_hierarchy
+    return results, hierarchy

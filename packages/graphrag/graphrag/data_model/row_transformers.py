@@ -86,6 +86,8 @@ def transform_entity_row(row: dict[str, Any]) -> dict[str, Any]:
         row["frequency"] = _safe_int(row["frequency"], 0)
     if "degree" in row:
         row["degree"] = _safe_int(row["degree"], 0)
+    if "document_ids" in row:
+        row["document_ids"] = _coerce_list(row["document_ids"])
     return row
 
 
@@ -124,6 +126,8 @@ def transform_relationship_row(
         )
     if "text_unit_ids" in row:
         row["text_unit_ids"] = _coerce_list(row["text_unit_ids"])
+    if "document_ids" in row:
+        row["document_ids"] = _coerce_list(row["document_ids"])
     return row
 
 

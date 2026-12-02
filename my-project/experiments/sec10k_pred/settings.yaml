@@ -1,0 +1,70 @@
+# Query-ready settings for this transferred index (flat layout: parquets +
+# lancedb/ live right next to this file). Usage from the graphrag repo root:
+#
+#   uv run --no-sync graphrag query --root my-project/experiments/sec10k_pred \
+#       --method local --query "..."
+#
+# Prereqs:
+#   1. Rebuild embeddings first:  python rebuild_lancedb.py --index-dir <this dir>
+#      (defaults to local BAAI/bge-m3 == the model this index was built with)
+#   2. Env vars for the completion model below:
+#      GRAPHRAG_API_KEY, WORK_LLM_BASE (OpenAI-compatible /v1), WORK_LLM_MODEL
+#      -- or replace the completion_models block with your known-good work block.
+
+completion_models:
+  default_completion_model:
+    model_provider: openai          # generic OpenAI-compatible endpoint
+    model: ${WORK_LLM_MODEL}
+    api_key: ${GRAPHRAG_API_KEY}
+    api_base: ${WORK_LLM_BASE}
+    call_args:
+      timeout: 120
+    retry:
+      type: exponential_backoff
+      max_retries: 5
+      max_delay: 30
+
+concurrent_requests: 8   
+embedding_models:
+  default_embedding_model:
+    type: sentence_transformers
+    model_provider: huggingface
+    model: BAAI/bge-m3              # must match what rebuild_lancedb.py used
+    call_args:
+      device: cpu
+      trust_remote_code: true
+
+output_storage:
+  type: file
+  base_dir: "."                     # parquets sit next to this file
+
+vector_store:
+  type: lancedb
+  db_uri: lancedb
+  vector_size: 1024                 # bge-m3 dim
+
+cache:
+  type: none
+
+reporting:
+  type: file
+  base_dir: "logs"
+
+embed_text:
+  embedding_model_id: default_embedding_model
+
+local_search:
+  prompt: "prompts/local_search_system_prompt.txt"
+
+global_search:
+  map_prompt: "prompts/global_search_map_system_prompt.txt"
+  reduce_prompt: "prompts/global_search_reduce_system_prompt.txt"
+  knowledge_prompt: "prompts/global_search_knowledge_system_prompt.txt"
+
+# NOTE: no communities/community_reports in this index -> global search unavailable.
+basic_search:
+  prompt: "prompts/basic_search_system_prompt.txt"
+
+drift_search:
+  prompt: "prompts/drift_search_system_prompt.txt"
+  reduce_prompt: "prompts/drift_reduce_prompt.txt"

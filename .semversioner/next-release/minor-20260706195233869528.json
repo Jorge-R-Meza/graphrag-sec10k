@@ -1,0 +1,4 @@
+{
+  "type": "minor",
+  "description": "Add scope-aware merge summarization (scoped_facts): doc-tagged fragments with top-K relationship context replace blind description lists at the entity merge; descriptions stay general scope-neutral portraits; hard scope-driven conflicts become scoped claims written to covariates and flowing into local search and community report contexts"
+}

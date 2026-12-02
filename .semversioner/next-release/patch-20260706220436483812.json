@@ -1,0 +1,4 @@
+{
+  "type": "patch",
+  "description": "Retry: never retry authentication/permission (401/403) errors, including subclassed or proxy-wrapped exceptions matched by HTTP status code."
+}

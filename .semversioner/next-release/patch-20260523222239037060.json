@@ -1,0 +1,4 @@
+{
+  "type": "patch",
+  "description": "Strip stray angle brackets from parsed entity/relationship fields, and instruct the extraction prompt not to wrap values in `<...>`, when the LLM mirrors placeholder syntax during graph extraction."
+}

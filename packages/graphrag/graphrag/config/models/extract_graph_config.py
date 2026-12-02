@@ -5,14 +5,13 @@
 
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
 from graphrag.config.defaults import graphrag_config_defaults
 from graphrag.prompts.index.extract_graph import (
-    ENTITY_GLEANING_PROMPT,
     GRAPH_EXTRACTION_PROMPT,
-    RELATIONSHIP_EXTRACTION_PROMPT,
     SECOND_PHASE_PROMPT,
 )
 
@@ -22,8 +21,7 @@ class ExtractGraphPrompts:
     """Graph extraction prompt templates."""
 
     extraction_prompt: str
-    gleaning_prompt: str
-    relationship_prompt: str
+    relationship_prompt: str | None = None
 
 
 class ExtractGraphConfig(BaseModel):
@@ -49,80 +47,163 @@ class ExtractGraphConfig(BaseModel):
         description="The maximum number of entity gleanings to use.",
         default=graphrag_config_defaults.extract_graph.max_gleanings,
     )
-    gleaning_prompt: str | None = Field(
-        description="Path to a custom entity gleaning prompt file. Falls back to built-in prompt if not set.",
-        default=None,
-    )
-    relationship_prompt: str | None = Field(
-        description="Path to a custom relationship extraction prompt file. Falls back to built-in prompt if not set.",
-        default=None,
-    )
     two_phase: bool = Field(
-        description="Enable two-phase extraction: phase 1 extracts entities globally; phase 2 extracts relationships with the entity list injected as salience context.",
+        description=(
+            "If true, extract entities from every chunk and merge them into a "
+            "document-wide list first, then extract relationships per chunk with "
+            "that full list in context. Improves cross-chunk relationship recall "
+            "(e.g. relationships to glossary terms referenced before they are "
+            "defined). Default false preserves single-pass behavior."
+        ),
         default=graphrag_config_defaults.extract_graph.two_phase,
     )
+    relationship_prompt: str | None = Field(
+        description=(
+            "The relationship extraction prompt to use for the second phase of "
+            "two-phase extraction. Ignored unless two_phase is true; falls back "
+            "to the built-in relationship prompt when unset."
+        ),
+        default=graphrag_config_defaults.extract_graph.relationship_prompt,
+    )
     relationship_passes: int = Field(
-        description="Maximum number of relationship extraction passes in phase 2. The loop stops early when no new entity titles appear.",
+        description=(
+            "Number of second-phase relationship-extraction passes for two-phase "
+            "extraction. After each pass, relationship endpoints not yet in the "
+            "entity set are promoted to entities and fed back into the list, so a "
+            "subsequent pass lets every chunk connect to newly-discovered nodes. "
+            "1 = single pass; the loop stops early once a pass adds no new nodes."
+        ),
         default=graphrag_config_defaults.extract_graph.relationship_passes,
     )
-    variant: str = Field(
-        description="Orphan-endpoint handling strategy: 'v5' drops orphans, 'v4_middle_path' classifies and keeps successes, 'v4_clean_inferred' classifies and mints residual as UNKNOWN.",
-        default=graphrag_config_defaults.extract_graph.variant,
-    )
-    relationship_entity_budget: int | None = Field(
-        description=(
-            "Two-phase extraction only. If set, each chunk's relationship pass "
-            "receives only the top-N most relevant known entities (lexical matches "
-            "in the chunk, then nearest by embedding) instead of the full "
-            "document-wide list — keeping the prompt within the context window and "
-            "cutting token cost on long documents. None (default) injects the full "
-            "entity list, preserving current behavior. Ignored when the merged "
-            "entity count is already <= N. Reuses the embed_text embedding model."
-        ),
-        default=graphrag_config_defaults.extract_graph.relationship_entity_budget,
-    )
-    relationship_max_tokens: int | None = Field(
-        description="Max output tokens for the relationship call. None inherits the model's call_args.max_tokens.",
-        default=None,
-    )
-    relationship_gleanings: int = Field(
-        description="Phase-2 relationship recovery turns (0 disables).",
-        default=1,
-    )
     inline_endpoint_classification: bool = Field(
-        description="After each chunk's phase-2 relationship pass, immediately classify any relationship endpoints that are not yet declared entities, using the chunk as context. Adds at most one extra LLM call per chunk per pass.",
-        default=False,
+        description=(
+            "Classify new relationship endpoints inline, per chunk, during the "
+            "second-phase passes (two-phase extraction only). Immediately after "
+            "a chunk's relationship pass, endpoints not yet in the entity set "
+            "are classified in a separate small call with the CHUNK TEXT in "
+            "context, so their types and descriptions are passage-grounded like "
+            "phase-1 entities. The minted entities feed the convergence check, "
+            "enabling subsequent relationship passes. Costs up to one extra "
+            "model call per chunk per pass, but keeps every prompt small — "
+            "suited to models with tight context windows. Default false: "
+            "endpoints are classified once, document-wide, after the passes, "
+            "from relationship snippets only."
+        ),
+        default=graphrag_config_defaults.extract_graph.inline_endpoint_classification,
     )
     phase1_entities_only: bool = Field(
-        description="In phase 1, suppress relationship output and use the entity-only continuation prompt. Measured +36%% phase-1 entity records vs combined extraction.",
-        default=False,
+        description=(
+            "Use an entities-only gleaning continuation for the phase-1 entity "
+            "pass of two-phase extraction (two-phase only). Pair this with an "
+            "entities-only extraction prompt: phase 1 discards relationship "
+            "records, so the default continuation — which asks for entities AND "
+            "relationships — wastes output-window budget on tuples that are "
+            "thrown away and contradicts a prompt that forbids them. Default "
+            "false preserves the combined-prompt behavior, where enumerating "
+            "relationships may act as a recall aid for entities."
+        ),
+        default=graphrag_config_defaults.extract_graph.phase1_entities_only,
+    )
+    variant: Literal["v5", "v4_middle_path", "v4_clean_inferred"] = Field(
+        description=(
+            "How undeclared relationship endpoints are handled after the "
+            "second-phase passes complete (two-phase extraction only). "
+            "'v5' (default): drop edges whose endpoints were never declared as "
+            "entities — clean graph, every node has a model-assigned type, may "
+            "lose load-bearing cross-chunk edges. "
+            "'v4_middle_path': promote classified endpoints to entities with "
+            "types INFERRED by the model from the relationship snippets that "
+            "reference them — recovers most of v4's connectivity without v4's "
+            "hardcoded 'TERMINOLOGY' type; endpoints the classifier misses are "
+            "still dropped. "
+            "'v4_clean_inferred': like v4_middle_path but ALSO promotes the "
+            "residual endpoints the classifier missed with a generic 'UNKNOWN' "
+            "type, so no edge is dropped — reproduces v4's class-leading "
+            "density with inferred (not hardcoded) types for everything the "
+            "model could classify."
+        ),
+        default=graphrag_config_defaults.extract_graph.variant,  # type: ignore[arg-type]
     )
     pass_entity_list: bool = Field(
-        description="LOAD-BEARING. Inject the accumulated entity list as salience context into each phase-2 chunk prompt. Must stay True for normal operation: ablation shows relationships −41%%, orphan share 8.7%%→35.8%%, rel/entity 2.0→0.8.",
-        default=True,
+        description=(
+            "If true (default), inject the document-wide entity list into the "
+            "second-phase relationship prompt as salience context (two-phase "
+            "extraction only). Set false to run the relationship passes WITHOUT "
+            "the known-entity list — an ablation that isolates how much the list "
+            "contributes (and, since each pass only adds value by growing the "
+            "list it feeds forward, how much the multi-pass iteration "
+            "contributes) versus the relationship prompt alone."
+        ),
+        default=graphrag_config_defaults.extract_graph.pass_entity_list,
+    )
+    entity_list_max: int | None = Field(
+        description=(
+            "Cap on the phase-2 salience list, in entity titles. When set, "
+            "each chunk gets a per-chunk selection instead of the full "
+            "document-wide list: every merged title that appears verbatim in "
+            "the chunk, then the highest-frequency titles document-wide until "
+            "the cap. On a large corpus the full list outgrows the model's "
+            "context window (several thousand titles for a corpus of a few "
+            "hundred chunks); the cap keeps the connective tissue (companies, "
+            "products, recurring terms) while staying inside budget. None "
+            "(default) keeps the full-list behavior."
+        ),
+        default=graphrag_config_defaults.extract_graph.entity_list_max,
+    )
+    merge_name_variants: bool = Field(
+        description=(
+            "Fold spelling variants of one name before the cross-chunk merge. "
+            "Titles that are equal once case, spacing, punctuation and legal "
+            "suffixes (Inc., Corp., Co., Ltd., ...) are ignored are renamed to "
+            "one representative spelling on the per-chunk records, and each "
+            "name gets a single type, so the merged entity is summarized once "
+            "from every variant's descriptions. Applies regardless of entity "
+            "type or source document. No model calls. False (default) keeps "
+            "exact-title merging."
+        ),
+        default=graphrag_config_defaults.extract_graph.merge_name_variants,
+    )
+    stateless_gleanings: bool = Field(
+        description=(
+            "If true, run each gleaning pass as a FRESH model call instead of "
+            "a chat continuation: the original extraction prompt is re-sent "
+            "with an addendum stating that items were missed and listing "
+            "everything found so far (entity names and relationship endpoint "
+            "pairs), so the model hunts only for the misses. In two-phase "
+            "extraction this applies to phase-1 entity gleanings and phase-2 "
+            "relationship gleanings alike — a phase-2 gleaning call carries "
+            "the known-entity list (already in the prompt) plus the "
+            "relationships found by the previous pass. Gleaning stops early "
+            "once a pass adds nothing new. Default false preserves the "
+            "conversational CONTINUE/LOOP gleaning."
+        ),
+        default=graphrag_config_defaults.extract_graph.stateless_gleanings,
     )
     filer_alias_file: str | None = Field(
         description=(
-            "Path to a JSON mapping document TITLE -> canonical filer ENTITY name; renames "
-            "generic self-references (THE COMPANY, THE REGISTRANT) before the cross-chunk merge."
+            "Path to a JSON file mapping document titles to canonical filer "
+            "entity names (e.g. {'SWKS_10k_2025.txt': 'SKYWORKS SOLUTIONS'}). "
+            "When set, generic self-references extracted from a document's "
+            "chunks ('THE COMPANY', 'THE REGISTRANT', ...) are "
+            "deterministically renamed to that document's canonical filer "
+            "name before the cross-chunk merge, preventing a multi-company "
+            "corpus from welding every filer's self-reference into one node. "
+            "Two-phase extraction only."
         ),
         default=graphrag_config_defaults.extract_graph.filer_alias_file,
     )
 
     def resolved_prompts(self) -> ExtractGraphPrompts:
         """Get the resolved graph extraction prompts."""
-        if self.relationship_prompt:
-            rel_prompt = Path(self.relationship_prompt).read_text(encoding="utf-8")
-        elif self.two_phase:
-            rel_prompt = SECOND_PHASE_PROMPT
-        else:
-            rel_prompt = RELATIONSHIP_EXTRACTION_PROMPT
         return ExtractGraphPrompts(
             extraction_prompt=Path(self.prompt).read_text(encoding="utf-8")
             if self.prompt
             else GRAPH_EXTRACTION_PROMPT,
-            gleaning_prompt=Path(self.gleaning_prompt).read_text(encoding="utf-8")
-            if self.gleaning_prompt
-            else ENTITY_GLEANING_PROMPT,
-            relationship_prompt=rel_prompt,
+            relationship_prompt=(
+                Path(self.relationship_prompt).read_text(encoding="utf-8")
+                if self.relationship_prompt
+                else SECOND_PHASE_PROMPT
+            )
+            if self.two_phase
+            else None,
         )

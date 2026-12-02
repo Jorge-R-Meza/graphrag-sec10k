@@ -54,6 +54,8 @@ _standard_workflows = [
     "create_final_documents",
     "extract_graph",
     "resolve_entity_aliases",
+    # "resolve_entity_analogs" — opt-in only (add to config.workflows to enable);
+    # kept out of the default pipeline as it can over-merge distinct entities.
     "finalize_graph",
     "extract_covariates",
     "create_communities",
@@ -66,6 +68,9 @@ _fast_workflows = [
     "create_final_documents",
     "extract_graph_nlp",
     "prune_graph",
+    "resolve_entity_aliases",
+    # "resolve_entity_analogs" — opt-in only (add to config.workflows to enable);
+    # kept out of the default pipeline as it can over-merge distinct entities.
     "finalize_graph",
     "create_communities",
     "create_final_text_units",

@@ -8,7 +8,7 @@ import itertools
 import numpy as np
 import pandas as pd
 
-from graphrag.data_model.schemas import DOCUMENT_IDS, ENTITIES_FINAL_COLUMNS
+from graphrag.data_model.schemas import ENTITIES_FINAL_COLUMNS
 
 
 def _group_and_resolve_entities(
@@ -39,11 +39,6 @@ def _group_and_resolve_entities(
     )
     id_mapping = dict(zip(merged["id_B"], merged["id_A"], strict=True))
 
-    # Ensure both frames have a document_ids column (backward compat with old indexes)
-    for df in (old_entities_df, delta_entities_df):
-        if DOCUMENT_IDS not in df.columns:
-            df[DOCUMENT_IDS] = [[] for _ in range(len(df))]
-
     # Increment human readable id in b by the max of a
     initial_id = old_entities_df["human_readable_id"].max() + 1
     delta_entities_df["human_readable_id"] = np.arange(
@@ -65,7 +60,6 @@ def _group_and_resolve_entities(
             "description": lambda x: list(x.astype(str)),  # Ensure str
             # Concatenate nd.array into a single list
             "text_unit_ids": lambda x: list(itertools.chain(*x.tolist())),
-            DOCUMENT_IDS: lambda x: sorted({doc for docs in x.tolist() if isinstance(docs, list) for doc in docs}),
             "degree": "first",  # todo: we could probably re-compute this with the entire new graph
         })
         .reset_index()

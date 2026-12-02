@@ -165,21 +165,7 @@ class DRIFTPrimer:
             messages=prompt, response_format=PrimerResponse
         )  # type: ignore
 
-        if model_response.formatted_response is not None:
-            parsed_response = model_response.formatted_response.model_dump()
-        else:
-            # The model returned plain text instead of structured output.
-            # Log a warning but don't crash — build a best-effort response.
-            logger.warning(
-                "formatted_response is None for drift primer; "
-                "building fallback from raw content (first 200 chars): %s",
-                model_response.content[:200],
-            )
-            parsed_response = {
-                "intermediate_answer": model_response.content,
-                "score": 50,
-                "follow_up_queries": [],
-            }
+        parsed_response = model_response.formatted_response.model_dump()  # type: ignore
 
         token_ct = {
             "llm_calls": 1,

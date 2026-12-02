@@ -1,0 +1,4 @@
+{
+  "type": "minor",
+  "description": "Refactor extract_graph into auditable strategy modules (strategies/two_phase, inline_classify, orphan_classify, self_reference, stateless_gleaning) with a public parser API; add checkpoints config section (enabled/dir) for the pickle-checkpoint recovery layer"
+}

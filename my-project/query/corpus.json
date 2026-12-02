@@ -1,0 +1,20 @@
+{
+  "filers": {
+    "AAPL": "APPLE",
+    "AVGO": "BROADCOM",
+    "CRUS": "CIRRUS LOGIC",
+    "QCOM": "QUALCOMM",
+    "QRVO": "QORVO",
+    "SWKS": "SKYWORKS SOLUTIONS"
+  },
+  "pred_questions": [
+    "One counterparty appears in this corpus simultaneously as a major customer of multiple filers, a primary foundry supplier to one of them, and a competitor pursuing vertical integration against that same filer. Which company, and name each role with the filer that discloses it?",
+    "Which third-party assembly-and-test providers are disclosed by more than one filer in this corpus, and which filers name each?",
+    "An activist investment firm holds roughly 8% of one filer, has an affiliated director on that filer's board, and its affiliates agreed to vote in favor of that filer's acquisition by another company in this corpus. Name the firm, the director, the stake, and both companies.",
+    "Which filers disclose that a single end customer accounts for a large share of their revenue? Rank them by that share, naming the customer and the percentage for each.",
+    "Which filers quantify their China revenue exposure with figures, and what distinct form does each disclosure take?",
+    "Two filers name the same wafer foundry as a primary supplier, and one of them signed a capacity reservation and wafer supply agreement with it. Which foundry, which filers, which filer signed the agreement, and where does that foundry fabricate its wafers?",
+    "Which company is named as a competitor by the most filers in this corpus while not being a filer itself, and which filers name it?",
+    "Two filers in this corpus are merging with each other. Which two, who is acquiring whom, when was the merger agreement signed, and which acquisition subsidiaries are involved?"
+  ]
+}

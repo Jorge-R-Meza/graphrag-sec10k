@@ -1,0 +1,4 @@
+{
+  "type": "minor",
+  "description": "Add 'v4_clean_inferred' variant to two-phase graph extraction: like v4_middle_path but also promotes the residual orphan endpoints the classifier could not type (with a generic UNKNOWN type), so no relationship edge is dropped \u2014 reproducing v4's class-leading graph density while keeping model-inferred (not hardcoded TERMINOLOGY) types for everything the model could classify."
+}

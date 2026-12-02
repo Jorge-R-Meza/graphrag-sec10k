@@ -13,7 +13,7 @@ On a scale from 0 to 5, please rate how relevant or helpful is the provided info
 ---Question---
 {question}
 ---Target response length and format---
-Do not wrap in a codefence, retun raw JSON only in the following format:
+Please response in the following JSON format with two entries:
 - "reason": the reasoning of your rating, please include information that you have considered.
 - "rating": the relevancy rating from 0 to 5, where 0 is the least relevant and 5 is the most relevant.
 {{

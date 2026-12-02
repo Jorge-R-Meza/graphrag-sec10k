@@ -1,0 +1,4 @@
+{
+  "type": "minor",
+  "description": "extract_graph: cosine fill for the capped phase-2 salience list \u2014 chunk-verbatim titles always kept, the remainder ranked by cosine similarity between title and chunk using the configured embedding model (frequency fill without one)"
+}

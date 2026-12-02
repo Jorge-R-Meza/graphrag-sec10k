@@ -20,8 +20,12 @@ from graphrag.config.defaults import graphrag_config_defaults
 from graphrag.config.embeddings import all_embeddings
 from graphrag.config.enums import AsyncType, ReportingType
 from graphrag.config.models.basic_search_config import BasicSearchConfig
+from graphrag.config.models.checkpoints_config import CheckpointsConfig
 from graphrag.config.models.cluster_graph_config import ClusterGraphConfig
 from graphrag.config.models.community_reports_config import CommunityReportsConfig
+from graphrag.config.models.document_scoped_communities_config import (
+    DocumentScopedCommunitiesConfig,
+)
 from graphrag.config.models.drift_search_config import DRIFTSearchConfig
 from graphrag.config.models.embed_text_config import EmbedTextConfig
 from graphrag.config.models.extract_claims_config import ExtractClaimsConfig
@@ -31,14 +35,14 @@ from graphrag.config.models.global_search_config import GlobalSearchConfig
 from graphrag.config.models.local_search_config import LocalSearchConfig
 from graphrag.config.models.prune_graph_config import PruneGraphConfig
 from graphrag.config.models.reporting_config import ReportingConfig
-from graphrag.config.models.snapshots_config import SnapshotsConfig
-from graphrag.config.models.document_scoped_communities_config import (
-    DocumentScopedCommunitiesConfig,
-)
 from graphrag.config.models.resolve_entity_aliases_config import (
     ResolveEntityAliasesConfig,
 )
+from graphrag.config.models.resolve_entity_analogs_config import (
+    ResolveEntityAnalogsConfig,
+)
 from graphrag.config.models.scoped_facts_config import ScopedFactsConfig
+from graphrag.config.models.snapshots_config import SnapshotsConfig
 from graphrag.config.models.summarize_descriptions_config import (
     SummarizeDescriptionsConfig,
 )
@@ -211,11 +215,41 @@ class GraphRagConfig(BaseModel):
     )
     """The graph pruning configuration to use."""
 
+    resolve_entity_aliases: ResolveEntityAliasesConfig = Field(
+        description="The entity alias resolution configuration to use.",
+        default=ResolveEntityAliasesConfig(),
+    )
+    """The entity alias resolution configuration to use."""
+
     cluster_graph: ClusterGraphConfig = Field(
         description="The cluster graph configuration to use.",
         default=ClusterGraphConfig(),
     )
     """The cluster graph configuration to use."""
+
+    document_scoped_communities: DocumentScopedCommunitiesConfig = Field(
+        description="The document-scoped community detection configuration to use.",
+        default=DocumentScopedCommunitiesConfig(),
+    )
+    """The document-scoped community detection configuration to use."""
+
+    scoped_facts: ScopedFactsConfig = Field(
+        description="The scoped facts configuration to use.",
+        default=ScopedFactsConfig(),
+    )
+    """The scoped facts configuration to use."""
+
+    checkpoints: CheckpointsConfig = Field(
+        description="The pickle-checkpoint recovery layer configuration.",
+        default=CheckpointsConfig(),
+    )
+    """The pickle-checkpoint recovery layer configuration."""
+
+    resolve_entity_analogs: ResolveEntityAnalogsConfig = Field(
+        description="The learned cross-document entity resolution configuration.",
+        default=ResolveEntityAnalogsConfig(),
+    )
+    """The learned cross-document entity resolution configuration."""
 
     extract_claims: ExtractClaimsConfig = Field(
         description="The claim extraction configuration to use.",
@@ -257,37 +291,6 @@ class GraphRagConfig(BaseModel):
     )
     """The basic search configuration."""
 
-    scoped_facts: ScopedFactsConfig = Field(
-        description="Configuration for document-provenance scoped facts extraction.",
-        default=ScopedFactsConfig(),
-    )
-    """Configuration for document-provenance scoped facts extraction."""
-
-    document_scoped_communities: DocumentScopedCommunitiesConfig = Field(
-        description="Configuration for document-scoped community detection.",
-        default=DocumentScopedCommunitiesConfig(),
-    )
-    """Configuration for document-scoped community detection."""
-
-    resolve_entity_aliases: ResolveEntityAliasesConfig = Field(
-        description="Configuration for deterministic entity alias resolution.",
-        default=ResolveEntityAliasesConfig(),
-    )
-    """Configuration for deterministic entity alias resolution."""
-
-    def _validate_scoped_claims(self) -> None:
-        """Forbid scoped merge claims and claim extraction writing covariates together."""
-        if (
-            self.scoped_facts.enabled
-            and self.scoped_facts.emit_claims
-            and self.extract_claims.enabled
-        ):
-            msg = (
-                "scoped_facts.emit_claims and extract_claims cannot both be "
-                "enabled: both write the covariates table. Disable one."
-            )
-            raise ValueError(msg)
-
     def _validate_vector_store(self) -> None:
         """Validate the vector store configuration specifically in the GraphRAG context. This checks and sets required dynamic defaults for the embeddings we require."""
         self._validate_vector_store_db_uri()
@@ -311,6 +314,19 @@ class GraphRagConfig(BaseModel):
             if not store.db_uri or store.db_uri.strip == "":
                 store.db_uri = graphrag_config_defaults.vector_store.db_uri
             store.db_uri = str(Path(store.db_uri).resolve())
+
+    def _validate_scoped_claims(self) -> None:
+        """Forbid scoped merge claims and claim extraction writing covariates together."""
+        if (
+            self.scoped_facts.enabled
+            and self.scoped_facts.emit_claims
+            and self.extract_claims.enabled
+        ):
+            msg = (
+                "scoped_facts.emit_claims and extract_claims cannot both be "
+                "enabled: both write the covariates table. Disable one."
+            )
+            raise ValueError(msg)
 
     def get_completion_model_config(self, model_id: str) -> ModelConfig:
         """Get a completion model configuration by ID.

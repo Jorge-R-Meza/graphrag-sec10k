@@ -4,7 +4,6 @@
 """Middleware."""
 
 from graphrag_llm.middleware.with_cache import with_cache
-from graphrag_llm.middleware.with_circuit_breaker import with_circuit_breaker
 from graphrag_llm.middleware.with_errors_for_testing import with_errors_for_testing
 from graphrag_llm.middleware.with_logging import with_logging
 from graphrag_llm.middleware.with_metrics import with_metrics
@@ -15,7 +14,6 @@ from graphrag_llm.middleware.with_retries import with_retries
 
 __all__ = [
     "with_cache",
-    "with_circuit_breaker",
     "with_errors_for_testing",
     "with_logging",
     "with_metrics",

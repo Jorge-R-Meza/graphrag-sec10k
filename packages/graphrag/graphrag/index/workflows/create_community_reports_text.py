@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING
 
 import pandas as pd
 from graphrag_llm.completion import create_completion
-from graphrag_llm.circuit_breaker import PipelineHalted
 from graphrag_llm.tokenizer import Tokenizer
 
 from graphrag.cache.cache_key_creator import cache_key_creator
@@ -31,7 +30,6 @@ from graphrag.index.operations.summarize_communities.text_unit_context.context_b
 )
 from graphrag.index.typing.context import PipelineRunContext
 from graphrag.index.typing.workflow import WorkflowFunctionOutput
-from graphrag.index.utils.derive_from_rows import PipelineHaltedError
 
 if TYPE_CHECKING:
     from graphrag_llm.completion import LLMCompletion
@@ -63,36 +61,19 @@ async def run_workflow(
 
     prompts = config.community_reports.resolved_prompts()
 
-    try:
-        output = await create_community_reports_text(
-            entities,
-            communities,
-            text_units,
-            context.callbacks,
-            model=model,
-            tokenizer=tokenizer,
-            prompt=prompts.text_prompt,
-            max_input_length=config.community_reports.max_input_length,
-            max_report_length=config.community_reports.max_length,
-            num_threads=config.concurrent_requests,
-            async_type=config.async_mode,
-        )
-    except (PipelineHaltedError, PipelineHalted) as e:
-        reason = e.reason if isinstance(e, PipelineHalted) else e.reason
-        done = getattr(e, "done", 0)
-        total = getattr(e, "total", 0)
-        logger.warning(
-            "Workflow create_community_reports_text paused: %s (%d/%d items this batch). "
-            "Re-run 'graphrag index' to resume.",
-            reason, done, total,
-        )
-        context.state["paused"] = {
-            "workflow": "create_community_reports_text",
-            "reason": reason,
-            "done": done,
-            "total": total,
-        }
-        return WorkflowFunctionOutput(result=None, stop=True)
+    output = await create_community_reports_text(
+        entities,
+        communities,
+        text_units,
+        context.callbacks,
+        model=model,
+        tokenizer=tokenizer,
+        prompt=prompts.text_prompt,
+        max_input_length=config.community_reports.max_input_length,
+        max_report_length=config.community_reports.max_length,
+        num_threads=config.concurrent_requests,
+        async_type=config.async_mode,
+    )
 
     await context.output_table_provider.write_dataframe("community_reports", output)
 

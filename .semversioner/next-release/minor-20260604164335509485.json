@@ -1,0 +1,4 @@
+{
+  "type": "minor",
+  "description": "Add 'v4_middle_path' variant to two-phase graph extraction: promotes undeclared relationship endpoints to entities with LLM-inferred types (instead of v5's drop-via-orphan-filter or v4's hardcoded TERMINOLOGY type)."
+}

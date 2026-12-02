@@ -29,9 +29,11 @@ async def run_workflow(
     """All the steps to transform the text units."""
     logger.info("Workflow started: create_final_text_units")
 
-    has_covariates = (
-        config.extract_claims.enabled
-        and await context.output_table_provider.has("covariates")
+    claims_enabled = config.extract_claims.enabled or (
+        config.scoped_facts.enabled and config.scoped_facts.emit_claims
+    )
+    has_covariates = claims_enabled and await context.output_table_provider.has(
+        "covariates"
     )
     # nullcontext() stands in when covariates are disabled so we can use
     # a single async with block regardless.

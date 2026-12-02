@@ -1,0 +1,4 @@
+{
+  "type": "minor",
+  "description": "Add opt-in document_scoped_communities: per-document Leiden clustering (no cross-document communities), document_ids provenance on communities and community reports, and SOURCE DOCUMENT stamping of report generation context"
+}

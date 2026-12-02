@@ -17,7 +17,7 @@ output/lancedb
 
 # Random
 .DS_Store
-
+*.log*
 .venv
 venv/
 .conda
@@ -41,8 +41,10 @@ __blobstorage*.json
 __blobstorage__/
 
 # Getting started example
-ragtest/cache
-ragtest/output
+ragtest/
+.ragtest/
+.pipelines
+.pipeline
 
 
 # mkdocs
@@ -58,18 +60,36 @@ docsite/
 
 # Jupyter notebook
 .ipynb_checkpoints/
-.graphrag.zip
-/graphrag.zip
+
 # Root build assets
 packages/*/LICENSE
 
 # Notebooks outputs
 packages/graphrag-*/example_notebooks/**/output
 packages/graphrag-*/example_notebooks/**/cache
+# my-project research build artifacts (indexes, caches, vector stores, logs)
+# NOTE: experiment caches hold the raw LLM responses — back them up separately
+# if you want them preserved; they are the expensive-to-recreate part.
+my-project/cache/
+my-project/output/
+my-project/output_*/
+my-project/logs/
+my-project/logs_*/
+my-project/experiments/**/cache/
+my-project/experiments/**/lancedb/
+my-project/experiments/**/logs/
+my-project/experiments/**/_prehard_backup/
+my-project/**/*.parquet
+my-project/**/*.graphml
+my-project/**/*.zip
+
+# Ignore experiment variant dirs by default (sec10k_pred was added explicitly).
+# Top-level files in experiments/ (build scripts, gold sets, run logs) stay tracked.
+my-project/experiments/*/
+
 # Word owner/lock files
 ~$*
-ragtest/logs
-ragtest/responses
-ragtest/responses_*.md
-ragtest/graph.html
-ragtest/q_autorun_output.*
+
+# Packaged builds
+.graphrag.zip
+/graphrag.zip
